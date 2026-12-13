@@ -1,0 +1,826 @@
+/* =====================================================================
+   UFC MANAGER — LÓGICA DO APP (vanilla JS, sem dependências)
+   ---------------------------------------------------------------------
+   Seções:
+     1. Estado + persistência (localStorage) / export / import
+     2. Helpers de data, descanso, ranking, P4P
+     3. Ações: avançar tempo, cards, resultados, CRUD de lutadores
+     4. Renderização das abas + modais
+     5. Inicialização / eventos
+   Todas as fórmulas estão comentadas e são editáveis em roster.js.
+   ===================================================================== */
+"use strict";
+
+const CFG = window.UFC_CONFIG;
+const DIVS = window.UFC_DIVISIONS;
+const LS_KEY = "ufc-manager-state-v1";
+const REST_DAYS = Math.round(CFG.restMonths * 30.44);
+
+let S = null;          // estado global
+let activeTab = "rankings";
+let rankDivFilter = "ALL";
+let fighterSearch = "";
+let resultsFilterEvent = "ALL";
+let resultsFilterFighter = "";
+
+/* ---------- 1. ESTADO + PERSISTÊNCIA ---------- */
+
+function slug(div, name){
+  return div + "_" + name.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g,"-");
+}
+
+function buildInitialState(){
+  const fighters = {};
+  for(const d of DIVS){
+    const rows = window.UFC_ROSTER_RAW[d.key] || [];
+    for(const r of rows){
+      const [name, rating, pop, w, l, dr] = r;
+      const id = slug(d.key, name);
+      fighters[id] = {
+        id, name, div:d.key, rating, pop,
+        w, l, d:dr||0,
+        streak:0, lastFightDate:null,
+        // Pontos iniciais = proxy do "standing" pré-simulação (rating+pop).
+        // Depois, só resultados de luta alteram os pontos.
+        points: Math.round(rating*0.4 + pop*0.05),
+        top5Wins:0, history:[], custom:false
+      };
+    }
+  }
+  const champions = {};
+  for(const d of DIVS){
+    const champName = window.UFC_CHAMPIONS[d.key];
+    const id = slug(d.key, champName);
+    champions[d.key] = fighters[id] ? id : null;
+  }
+  return {
+    version:1,
+    currentDate: CFG.startDate,
+    fighters, champions,
+    cards:[], results:[],
+    counters:{ numbered:CFG.numberedStart, espn:CFG.espnStart, fightNight:CFG.fightNightStart },
+    nextCardId:1, nextFightId:1, nextResultId:1
+  };
+}
+
+function save(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); }catch(e){ console.warn("save falhou", e); } }
+function load(){
+  try{
+    const raw = localStorage.getItem(LS_KEY);
+    if(!raw) return null;
+    const obj = JSON.parse(raw);
+    if(obj && obj.fighters && obj.version===1) return obj;
+  }catch(e){ console.warn("load falhou", e); }
+  return null;
+}
+function resetAll(){
+  if(!confirm("Apagar TODO o progresso e recomeçar do roster inicial?")) return;
+  S = buildInitialState(); save(); renderAll();
+}
+function exportJSON(){
+  const blob = new Blob([JSON.stringify(S,null,2)], {type:"application/json"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = "ufc-manager-backup-"+S.currentDate+".json";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 1000);
+}
+function importJSON(file){
+  const reader = new FileReader();
+  reader.onload = e=>{
+    try{
+      const obj = JSON.parse(e.target.result);
+      if(!obj || !obj.fighters) throw new Error("JSON inválido");
+      S = obj; save(); renderAll(); closeModal();
+      alert("Dados importados com sucesso.");
+    }catch(err){ alert("Erro ao importar: "+err.message); }
+  };
+  reader.readAsText(file);
+}
+
+/* ---------- 2. HELPERS ---------- */
+
+function parseD(s){ const [y,m,d]=s.split("-").map(Number); return new Date(y, m-1, d); }
+function iso(dt){ return dt.getFullYear()+"-"+String(dt.getMonth()+1).padStart(2,"0")+"-"+String(dt.getDate()).padStart(2,"0"); }
+function addDays(s,n){ const d=parseD(s); d.setDate(d.getDate()+n); return iso(d); }
+function daysBetween(a,b){ return Math.round((parseD(b)-parseD(a))/86400000); }
+function monthsBetween(a,b){ return daysBetween(a,b)/30.44; }
+function fmtDate(s){ if(!s) return "—"; const d=parseD(s); return d.toLocaleDateString("pt-BR",{day:"2-digit",month:"short",year:"numeric"}); }
+function divName(k){ const d=DIVS.find(x=>x.key===k); return d?d.name:k; }
+function divShort(k){ const d=DIVS.find(x=>x.key===k); return d?d.short:k; }
+function F(id){ return S.fighters[id]; }
+function record(f){ return f.w+"-"+f.l+(f.d?("-"+f.d):""); }
+function streakTxt(f){ return f.streak>0 ? (f.streak+"V") : (f.streak<0 ? (Math.abs(f.streak)+"D") : "—"); }
+
+// Descanso: elegível se nunca lutou ou se passou o descanso mínimo na data de referência.
+function restInfo(f, refDate){
+  refDate = refDate || S.currentDate;
+  if(!f.lastFightDate) return { eligible:true, daysSince:null, remainingDays:0, monthsSince:0 };
+  const daysSince = daysBetween(f.lastFightDate, refDate);
+  const remaining = Math.max(0, REST_DAYS - daysSince);
+  return { eligible: daysSince>=REST_DAYS, daysSince, remainingDays:remaining, monthsSince:daysSince/30.44 };
+}
+function restLabel(f, refDate){
+  const r = restInfo(f, refDate);
+  if(r.daysSince===null) return "Sem lutas — elegível";
+  if(r.eligible) return "Elegível (lutou há "+Math.floor(r.monthsSince)+" meses)";
+  const weeks = Math.ceil(r.remainingDays/7);
+  return "Descanso: elegível em ~"+weeks+" sem.";
+}
+
+// Penalidade por inatividade (>6 meses sem lutar): -1 por mês adicional.
+function inactivePenalty(f){
+  if(!f.lastFightDate) return 0;
+  const m = monthsBetween(f.lastFightDate, S.currentDate);
+  return m>CFG.inactiveAfterMonths ? Math.floor(m-CFG.inactiveAfterMonths)*CFG.inactivePenaltyPerMonth : 0;
+}
+function effPoints(f){ return Math.max(0, f.points - inactivePenalty(f)); }
+
+// Ranking da divisão: campeão=0, desafiantes 1..topN por pontos.
+// Quem tem >=3 derrotas seguidas cai para "outros".
+function getRanking(div){
+  const champId = S.champions[div];
+  const all = Object.values(S.fighters).filter(f=>f.div===div);
+  const contenders = all.filter(f=>f.id!==champId && f.streak > -CFG.lossStreakToDrop);
+  contenders.sort((a,b)=>{
+    const dp = effPoints(b)-effPoints(a);
+    if(dp!==0) return dp;
+    if(b.streak!==a.streak) return b.streak-a.streak;
+    return (b.lastFightDate||"").localeCompare(a.lastFightDate||"");
+  });
+  const ranked = contenders.slice(0, CFG.topN);
+  const others = all.filter(f=>f.id!==champId && !ranked.includes(f));
+  const rankMap = {};
+  if(champId) rankMap[champId]=0;
+  ranked.forEach((f,i)=>rankMap[f.id]=i+1);
+  return { champ: champId?F(champId):null, ranked, others, rankMap };
+}
+function rankOf(id){
+  const f=F(id); if(!f) return null;
+  const {rankMap}=getRanking(f.div);
+  return rankMap[id]!==undefined ? rankMap[id] : null;
+}
+function effRankForUpset(id){ const r=rankOf(id); return r===null?CFG.topN+1:r; }
+
+// P4P: fórmula editável em CFG.p4p. Top N de todas as divisões.
+function p4pScore(f){
+  const p=CFG.p4p;
+  const isChamp = S.champions[f.div]===f.id;
+  return effPoints(f)*p.divPointsMult + f.rating*p.ratingMult + f.pop*p.popMult
+       + f.top5Wins*p.top5WinBonus + (isChamp?p.champBonus:0);
+}
+function getP4P(){
+  const all=Object.values(S.fighters);
+  all.sort((a,b)=>{
+    const d=p4pScore(b)-p4pScore(a);
+    if(d!==0) return d;
+    return effPoints(b)-effPoints(a);
+  });
+  return all.slice(0, CFG.p4pSize);
+}
+
+/* ---------- 3. AÇÕES ---------- */
+
+function advanceWeeks(n){
+  S.currentDate = addDays(S.currentDate, n*7);
+  save(); renderAll();
+}
+function advanceToNextEvent(){
+  const upcoming = S.cards
+    .filter(c=>c.date>S.currentDate && !cardCompleted(c))
+    .sort((a,b)=>a.date.localeCompare(b.date));
+  if(!upcoming.length){ alert("Não há evento futuro agendado. Crie um card primeiro."); return; }
+  S.currentDate = upcoming[0].date;
+  save(); renderAll();
+}
+
+function cardCompleted(c){ return c.fights.length>0 && c.fights.every(f=>f.result); }
+function cardStatus(c){
+  if(cardCompleted(c)) return "completed";
+  if(S.currentDate>=c.date) return "awaiting";
+  return "scheduled";
+}
+function cardAvgPop(c){
+  const ids=[]; c.fights.forEach(f=>{ids.push(f.aId,f.bId);});
+  const fs=ids.map(F).filter(Boolean);
+  if(!fs.length) return 0;
+  return fs.reduce((s,f)=>s+f.pop,0)/fs.length;
+}
+function cardHasTitle(c){ return c.fights.some(f=>f.isTitle); }
+
+// Classificação automática do card (editável pelo usuário).
+function suggestCard(c){
+  const avg=cardAvgPop(c), title=cardHasTitle(c);
+  let type;
+  if(title || avg>=80) type="numbered";
+  else if(avg>=65) type="espn";
+  else type="fn";
+  return { type, avg, title };
+}
+function autoName(type, number, location){
+  if(type==="numbered") return "UFC "+number;
+  if(type==="espn") return "UFC on ESPN "+number;
+  return location ? ("UFC Fight Night: "+location) : ("UFC Fight Night "+number);
+}
+
+function newCardDraft(date){
+  return { id:null, date:date||addDays(S.currentDate,7), location:"", fights:[], name:"", type:null, number:null };
+}
+
+// Validação de um confronto: descanso na data do card + não repetir no card.
+function validateFight(card, aId, bId, ignoreFightId){
+  const errs=[];
+  if(!aId||!bId) errs.push("Selecione os dois lutadores.");
+  if(aId && aId===bId) errs.push("O lutador não pode lutar contra si mesmo.");
+  for(const id of [aId,bId]){
+    if(!id) continue;
+    const f=F(id); if(!f) continue;
+    const r=restInfo(f, card.date);
+    if(!r.eligible) errs.push(f.name+" não completou o descanso para "+fmtDate(card.date)+".");
+    const dup = card.fights.some(ft=>ft.id!==ignoreFightId && (ft.aId===id||ft.bId===id));
+    if(dup) errs.push(f.name+" já está em outra luta deste card.");
+  }
+  if(aId&&bId){
+    const fa=F(aId), fb=F(bId);
+    if(fa.div!==fb.div) errs.push("Aviso: lutadores de divisões diferentes (peso combinado).");
+  }
+  return errs;
+}
+
+function saveCard(draft, overrideName, overrideType){
+  if(draft.fights.length<CFG.minFights){ alert("O card precisa de pelo menos "+CFG.minFights+" lutas."); return false; }
+  if(draft.fights.length>CFG.maxFights){ alert("Máximo de "+CFG.maxFights+" lutas."); return false; }
+  for(const ft of draft.fights){
+    const errs=validateFight(draft, ft.aId, ft.bId, ft.id).filter(e=>!e.startsWith("Aviso"));
+    if(errs.length){ alert("Corrija: "+errs.join(" ")); return false; }
+  }
+  const sug=suggestCard(draft);
+  const type=overrideType||sug.type;
+  let number=draft.number, name=draft.name;
+  const isNew = draft.id===null;
+  if(isNew || number===null){
+    number = type==="numbered"?S.counters.numbered : type==="espn"?S.counters.espn : S.counters.fightNight;
+    if(isNew){
+      if(type==="numbered") S.counters.numbered++;
+      else if(type==="espn") S.counters.espn++;
+      else S.counters.fightNight++;
+    }
+  }
+  name = (overrideName && overrideName.trim()) ? overrideName.trim() : autoName(type, number, draft.location);
+  if(isNew){
+    draft.id = "card"+(S.nextCardId++);
+    draft.fights.forEach(ft=>{ if(!ft.id) ft.id="f"+(S.nextFightId++); });
+    S.cards.push({ id:draft.id, date:draft.date, location:draft.location, name, type, number,
+      fights:draft.fights.map(ft=>({id:ft.id,aId:ft.aId,bId:ft.bId,isTitle:!!ft.isTitle,result:null})) });
+  }else{
+    const c=S.cards.find(x=>x.id===draft.id);
+    c.date=draft.date; c.location=draft.location; c.name=name; c.type=type; c.number=number;
+    c.fights=draft.fights.map(ft=>({id:ft.id,aId:ft.aId,bId:ft.bId,isTitle:!!ft.isTitle,result:ft.result||null}));
+  }
+  save(); return true;
+}
+
+function deleteCard(id){
+  const c=S.cards.find(x=>x.id===id);
+  if(c && c.fights.some(f=>f.result)){ if(!confirm("Este card já tem resultados. Remover mesmo assim?")) return; }
+  S.cards=S.cards.filter(x=>x.id!==id);
+  S.results=S.results.filter(r=>r.eventId!==id);
+  save(); renderAll();
+}
+
+// Inserir resultado de uma luta → atualiza cartel, pontos, ranking, P4P, descanso.
+function enterResult(cardId, fightId, winnerId, method, round, time){
+  const c=S.cards.find(x=>x.id===cardId); if(!c) return;
+  const ft=c.fights.find(x=>x.id===fightId); if(!ft||ft.result) return;
+  if(S.currentDate < c.date){ alert("Avance o tempo até a data do card ("+fmtDate(c.date)+") antes de inserir resultados."); return; }
+  const a=F(ft.aId), b=F(ft.bId);
+  const isDraw = winnerId==="draw";
+  const winner = isDraw?null:F(winnerId);
+  const loser = isDraw?null:(winner.id===a.id?b:a);
+  // ranks ANTES da luta (para bônus de upset / top5)
+  const wRankBefore = winner?effRankForUpset(winner.id):null;
+  const lRankBefore = loser?effRankForUpset(loser.id):null;
+
+  const methodBonus = (method==="ko"||method==="sub")?2 : method==="ud"?1 : method==="sd"?0.5 : method==="draw"?0.5 : 0;
+
+  if(isDraw){
+    a.d++; b.d++; a.streak=0; b.streak=0;
+    a.points+=0.5; b.points+=0.5;
+  }else{
+    winner.w++; loser.l++;
+    winner.streak = winner.streak>0 ? winner.streak+1 : 1;
+    loser.streak  = loser.streak<0 ? loser.streak-1 : -1;
+    let gain = 3 + methodBonus;
+    if(wRankBefore>lRankBefore) gain += Math.min(15,(wRankBefore-lRankBefore))*0.5; // upset
+    winner.points += gain;
+    if(lRankBefore<=5) winner.top5Wins++; // vitória sobre top 5
+    // Cinturão: campeão só perde se perder a luta (mesma divisão).
+    if(S.champions[loser.div]===loser.id && winner.div===loser.div){
+      S.champions[loser.div]=winner.id;
+    }
+  }
+  a.lastFightDate=c.date; b.lastFightDate=c.date;
+  const hist={date:c.date, eventId:c.id, eventName:c.name, method, round:round||null, time:time||null};
+  a.history.push(Object.assign({opponentId:b.id, result:isDraw?"draw":(winner.id===a.id?"win":"loss")}, hist));
+  b.history.push(Object.assign({opponentId:a.id, result:isDraw?"draw":(winner.id===b.id?"win":"loss")}, hist));
+  ft.result={ winnerId: isDraw?"draw":winner.id, method, round:round||null, time:time||null };
+  S.results.push({ id:"r"+(S.nextResultId++), date:c.date, eventId:c.id, eventName:c.name,
+    aId:a.id, bId:b.id, winnerId:ft.result.winnerId, method, round:round||null, time:time||null });
+  save();
+}
+
+/* ----- CRUD de lutadores (adicionar / editar / trocar divisão / remover) ----- */
+
+function addFighter(data){
+  const name=data.name.trim();
+  if(!name){ alert("Informe o nome."); return false; }
+  let id=slug(data.div,name), n=2;
+  while(S.fighters[id]){ id=slug(data.div,name)+"-"+(n++); }
+  S.fighters[id]={ id, name, div:data.div, rating:data.rating, pop:data.pop,
+    w:data.w||0, l:data.l||0, d:data.d||0, streak:0, lastFightDate:null,
+    points:Math.round(data.rating*0.4+data.pop*0.05), top5Wins:0, history:[], custom:true };
+  save(); return true;
+}
+function editFighter(id, data){
+  const f=F(id); if(!f) return;
+  f.name=data.name.trim()||f.name; f.rating=data.rating; f.pop=data.pop;
+  f.w=data.w; f.l=data.l; f.d=data.d;
+  save();
+}
+function changeDivision(id, newDiv){
+  const f=F(id); if(!f||f.div===newDiv) return;
+  const oldDiv=f.div;
+  // remove o cinturão da divisão antiga se era campeão
+  if(S.champions[oldDiv]===id) S.champions[oldDiv]=null;
+  let newId=slug(newDiv,f.name), n=2;
+  while(S.fighters[newId] && newId!==id){ newId=slug(newDiv,f.name)+"-"+(n++); }
+  delete S.fighters[id];
+  f.id=newId; f.div=newDiv;
+  S.fighters[newId]=f;
+  // atualiza referências em cards/results/histórico
+  const remap=x=>x===id?newId:x;
+  S.cards.forEach(c=>c.fights.forEach(ft=>{ft.aId=remap(ft.aId);ft.bId=remap(ft.bId); if(ft.result&&ft.result.winnerId!=="draw")ft.result.winnerId=remap(ft.result.winnerId);}));
+  S.results.forEach(r=>{r.aId=remap(r.aId);r.bId=remap(r.bId); if(r.winnerId!=="draw")r.winnerId=remap(r.winnerId);});
+  Object.values(S.fighters).forEach(o=>o.history.forEach(h=>{h.opponentId=remap(h.opponentId);}));
+  save();
+}
+function removeFighter(id){
+  const f=F(id); if(!f) return;
+  if(!confirm("Remover "+f.name+" do roster?")) return;
+  if(S.champions[f.div]===id) S.champions[f.div]=null;
+  delete S.fighters[id];
+  save();
+}
+function setChampion(div,id){ S.champions[div]=id; save(); }
+
+/* ---------- 4. RENDERIZAÇÃO ---------- */
+
+const $=sel=>document.querySelector(sel);
+function el(html){ const t=document.createElement("template"); t.innerHTML=html.trim(); return t.content.firstChild; }
+function esc(s){ return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+function renderAll(){
+  $("#simDate").textContent = fmtDate(S.currentDate);
+  renderNav();
+  renderRankings(); renderP4P(); renderCards(); renderCalendar(); renderFighters(); renderResults();
+  document.querySelectorAll(".tab-panel").forEach(p=>p.classList.toggle("active", p.id==="tab-"+activeTab));
+}
+function renderNav(){
+  document.querySelectorAll(".nav-btn").forEach(b=>b.classList.toggle("active", b.dataset.tab===activeTab));
+}
+function switchTab(t){ activeTab=t; renderAll(); window.scrollTo(0,0); }
+
+function champBadge(f){ return S.champions[f.div]===f.id ? '<span class="belt" title="Campeão">🏆</span>' : ""; }
+
+function renderRankings(){
+  const wrap=$("#rankingsBody"); wrap.innerHTML="";
+  const sel=$("#rankDivFilter");
+  sel.innerHTML='<option value="ALL">Todas as divisões</option>'+DIVS.map(d=>`<option value="${d.key}">${d.name}</option>`).join("");
+  sel.value=rankDivFilter;
+  const divs = rankDivFilter==="ALL"?DIVS:DIVS.filter(d=>d.key===rankDivFilter);
+  for(const d of divs){
+    const {champ,ranked,others}=getRanking(d.key);
+    const box=el(`<div class="div-block"><h3 class="div-title">${d.name}</h3><div class="rank-list"></div></div>`);
+    const list=box.querySelector(".rank-list");
+    if(champ){
+      list.appendChild(rankRow(champ,0,true));
+    }
+    ranked.forEach((f,i)=>list.appendChild(rankRow(f,i+1,false)));
+    if(!champ && !ranked.length) list.appendChild(el(`<div class="empty">Sem lutadores nesta divisão.</div>`));
+    if(others.length){
+      const det=el(`<details class="others"><summary>Outros (${others.length})</summary><div class="rank-list"></div></details>`);
+      const ol=det.querySelector(".rank-list");
+      others.sort((a,b)=>effPoints(b)-effPoints(a)).forEach(f=>ol.appendChild(rankRow(f,null,false)));
+      box.appendChild(det);
+    }
+    wrap.appendChild(box);
+  }
+}
+function rankRow(f,rank,isChamp){
+  const r=rank===null?"—":rank;
+  return el(`<div class="rank-row ${isChamp?"champ":""}" data-fid="${f.id}">
+    <span class="rank-pos">${isChamp?"🏆":r}</span>
+    <span class="rank-name">${esc(f.name)} ${champBadge(f)}</span>
+    <span class="rank-pts">${effPoints(f).toFixed(1)} pts</span>
+    <span class="rank-rec">${record(f)}</span>
+    <span class="rank-streak">${streakTxt(f)}</span>
+  </div>`);
+}
+
+function renderP4P(){
+  const wrap=$("#p4pBody"); wrap.innerHTML="";
+  const list=getP4P();
+  const box=el(`<div class="div-block"><h3 class="div-title">Pound-for-Pound — Top ${CFG.p4pSize}</h3><div class="rank-list"></div></div>`);
+  const rl=box.querySelector(".rank-list");
+  list.forEach((f,i)=>{
+    rl.appendChild(el(`<div class="rank-row p4p" data-fid="${f.id}">
+      <span class="rank-pos">${i+1}</span>
+      <span class="rank-name">${esc(f.name)} ${champBadge(f)}<small class="sub">${divShort(f.div)}</small></span>
+      <span class="rank-pts">${p4pScore(f).toFixed(1)}</span>
+      <span class="rank-rec">${record(f)}</span>
+    </div>`));
+  });
+  wrap.appendChild(box);
+  wrap.appendChild(el(`<p class="hint">P4P = (pontos×${CFG.p4p.divPointsMult}) + (rating×${CFG.p4p.ratingMult}) + (pop×${CFG.p4p.popMult}) + (vitórias s/ top5×${CFG.p4p.top5WinBonus}) + (campeão +${CFG.p4p.champBonus}).</p>`));
+}
+
+function renderCards(){
+  const wrap=$("#cardsBody"); wrap.innerHTML="";
+  const cards=[...S.cards].sort((a,b)=>a.date.localeCompare(b.date));
+  if(!cards.length) wrap.appendChild(el(`<div class="empty">Nenhum card criado. Toque em “Criar novo card”.</div>`));
+  for(const c of cards){
+    const st=cardStatus(c);
+    const stLabel={scheduled:"Agendado",awaiting:"Aguardando resultados",completed:"Concluído"}[st];
+    const typeLabel={numbered:"Numerado",espn:"ESPN",fn:"Fight Night"}[c.type]||c.type;
+    const card=el(`<div class="card-item ${st}">
+      <div class="card-head">
+        <div><strong>${esc(c.name)}</strong><div class="sub">${fmtDate(c.date)} · ${typeLabel} · ${c.fights.length} lutas</div></div>
+        <span class="status ${st}">${stLabel}</span>
+      </div>
+      <div class="card-fights"></div>
+      <div class="card-actions"></div>
+    </div>`);
+    const fl=card.querySelector(".card-fights");
+    c.fights.forEach(ft=>{
+      const a=F(ft.aId), b=F(ft.bId);
+      const res=ft.result?resultShort(ft):"vs";
+      fl.appendChild(el(`<div class="mini-fight ${ft.isTitle?"title":""}">${ft.isTitle?"🏆 ":""}${esc(a?a.name:"?")} <span class="vs">${res}</span> ${esc(b?b.name:"?")}</div>`));
+    });
+    const act=card.querySelector(".card-actions");
+    if(st==="scheduled") act.appendChild(btn("Editar","ghost",()=>openCardEditor(c.id)));
+    if(st==="awaiting"||st==="completed") act.appendChild(btn("Inserir resultados","primary",()=>openResults(c.id)));
+    act.appendChild(btn("Excluir","danger",()=>deleteCard(c.id)));
+    wrap.appendChild(card);
+  }
+}
+function resultShort(ft){
+  if(!ft.result) return "vs";
+  if(ft.result.winnerId==="draw") return "empate";
+  const w=F(ft.result.winnerId);
+  const m={ko:"KO",sub:"FIN",ud:"DEC",sd:"DEC-S",dq:"DQ",draw:"EMP"}[ft.result.method]||"";
+  return "→ "+(w?w.name.split(" ").slice(-1)[0]:"?")+" ("+m+")";
+}
+function btn(label,cls,onclick){
+  const b=el(`<button class="btn ${cls||""}">${label}</button>`);
+  if(typeof onclick==="function") b.addEventListener("click",onclick);
+  return b;
+}
+
+function renderCalendar(){
+  const wrap=$("#calendarBody"); wrap.innerHTML="";
+  const cur=parseD(S.currentDate);
+  const y=cur.getFullYear(), m=cur.getMonth();
+  const first=new Date(y,m,1), startDow=(first.getDay()+6)%7; // segunda=0
+  const daysIn=new Date(y,m+1,0).getDate();
+  const monthName=cur.toLocaleDateString("pt-BR",{month:"long",year:"numeric"});
+  const eventsByDate={};
+  S.cards.forEach(c=>{ (eventsByDate[c.date]=eventsByDate[c.date]||[]).push(c); });
+  let grid=`<div class="cal-head"><strong>${monthName}</strong></div><div class="cal-grid">`;
+  ["S","T","Q","Q","S","S","D"].forEach(d=>grid+=`<div class="cal-dow">${d}</div>`);
+  for(let i=0;i<startDow;i++) grid+=`<div class="cal-cell empty"></div>`;
+  for(let d=1;d<=daysIn;d++){
+    const ds=iso(new Date(y,m,d));
+    const evs=eventsByDate[ds]||[];
+    const isToday=ds===S.currentDate;
+    grid+=`<div class="cal-cell ${isToday?"today":""} ${evs.length?"has-event":""}"><span class="cal-day">${d}</span>${evs.map(e=>`<span class="cal-ev" title="${esc(e.name)}">${esc(e.name.replace("UFC ",""))}</span>`).join("")}</div>`;
+  }
+  grid+=`</div>`;
+  wrap.appendChild(el(grid));
+  // próximos eventos
+  const upcoming=S.cards.filter(c=>c.date>=S.currentDate).sort((a,b)=>a.date.localeCompare(b.date)).slice(0,5);
+  const up=el(`<div class="div-block"><h3 class="div-title">Próximos eventos</h3><div class="up-list"></div></div>`);
+  const ul=up.querySelector(".up-list");
+  if(!upcoming.length) ul.appendChild(el(`<div class="empty">Nenhum evento futuro.</div>`));
+  upcoming.forEach(c=>ul.appendChild(el(`<div class="up-row"><strong>${esc(c.name)}</strong><span>${fmtDate(c.date)}</span></div>`)));
+  wrap.appendChild(up);
+  // descanso
+  const resting=Object.values(S.fighters).filter(f=>f.lastFightDate && !restInfo(f).eligible)
+    .sort((a,b)=>restInfo(a).remainingDays-restInfo(b).remainingDays).slice(0,12);
+  const rb=el(`<div class="div-block"><h3 class="div-title">Em descanso</h3><div class="rest-list"></div></div>`);
+  const rl=rb.querySelector(".rest-list");
+  if(!resting.length) rl.appendChild(el(`<div class="empty">Todos elegíveis.</div>`));
+  resting.forEach(f=>rl.appendChild(el(`<div class="rest-row" data-fid="${f.id}"><span>${esc(f.name)}</span><span class="sub">${restLabel(f)}</span></div>`)));
+  wrap.appendChild(rb);
+}
+
+function renderFighters(){
+  const wrap=$("#fightersBody"); wrap.innerHTML="";
+  const q=fighterSearch.toLowerCase();
+  let list=Object.values(S.fighters);
+  if(q) list=list.filter(f=>f.name.toLowerCase().includes(q));
+  list.sort((a,b)=>a.name.localeCompare(b.name));
+  $("#fighterCount").textContent=list.length+" lutadores";
+  const box=el(`<div class="fighter-list"></div>`);
+  list.forEach(f=>{
+    const rk=rankOf(f.id);
+    box.appendChild(el(`<div class="fighter-row" data-fid="${f.id}">
+      <span class="f-name">${esc(f.name)} ${champBadge(f)} ${f.custom?'<span class="tag">CAF</span>':""}</span>
+      <span class="f-div sub">${divShort(f.div)}</span>
+      <span class="f-rank">${rk===null?"—":(rk===0?"🏆":"#"+rk)}</span>
+      <span class="f-rec">${record(f)}</span>
+    </div>`));
+  });
+  wrap.appendChild(box);
+}
+
+function renderResults(){
+  const wrap=$("#resultsBody"); wrap.innerHTML="";
+  const evSel=$("#resEventFilter");
+  const events=[...new Set(S.results.map(r=>r.eventId))];
+  evSel.innerHTML='<option value="ALL">Todos os eventos</option>'+events.map(id=>{
+    const c=S.cards.find(x=>x.id===id); return `<option value="${id}">${esc(c?c.name:id)}</option>`;
+  }).join("");
+  evSel.value=resultsFilterEvent;
+  let rs=[...S.results].sort((a,b)=>b.date.localeCompare(a.date));
+  if(resultsFilterEvent!=="ALL") rs=rs.filter(r=>r.eventId===resultsFilterEvent);
+  if(resultsFilterFighter) rs=rs.filter(r=>r.aId===resultsFilterFighter||r.bId===resultsFilterFighter);
+  if(!rs.length) wrap.appendChild(el(`<div class="empty">Nenhum resultado inserido ainda.</div>`));
+  rs.forEach(r=>{
+    const a=F(r.aId), b=F(r.bId);
+    const win=r.winnerId==="draw"?null:F(r.winnerId);
+    const m={ko:"Nocaute",sub:"Finalização",ud:"Decisão unânime",sd:"Decisão dividida",dq:"Desqualificação",draw:"Empate"}[r.method]||r.method;
+    const rt=(r.round?("R"+r.round):"")+(r.time?(" "+r.time):"");
+    wrap.appendChild(el(`<div class="result-row">
+      <div class="res-top"><strong>${esc(r.eventName)}</strong><span class="sub">${fmtDate(r.date)}</span></div>
+      <div class="res-main">${esc(a?a.name:"?")} vs ${esc(b?b.name:"?")}</div>
+      <div class="res-win">${r.winnerId==="draw"?"Empate":"Vencedor: "+esc(win?win.name:"?")} · ${m}${rt?" · "+rt:""}</div>
+    </div>`));
+  });
+}
+
+/* ----- MODAIS ----- */
+function openModal(node){
+  const root=$("#modalRoot"); root.innerHTML="";
+  const back=el(`<div class="modal-backdrop"><div class="modal"></div></div>`);
+  back.querySelector(".modal").appendChild(node);
+  back.addEventListener("click",e=>{ if(e.target===back) closeModal(); });
+  root.appendChild(back);
+}
+function closeModal(){ $("#modalRoot").innerHTML=""; }
+function modalShell(title, bodyNode, footerNodes){
+  const shell=el(`<div class="modal-shell"><div class="modal-head"><h3>${title}</h3><button class="modal-x">✕</button></div><div class="modal-body"></div><div class="modal-foot"></div></div>`);
+  shell.querySelector(".modal-x").addEventListener("click",closeModal);
+  shell.querySelector(".modal-body").appendChild(bodyNode);
+  const foot=shell.querySelector(".modal-foot");
+  (footerNodes||[]).forEach(n=>foot.appendChild(n));
+  return shell;
+}
+
+/* ----- Editor de card ----- */
+let draft=null;
+function openCardEditor(cardId){
+  if(cardId){
+    const c=S.cards.find(x=>x.id===cardId);
+    draft={ id:c.id, date:c.date, location:c.location||"", name:c.name, type:c.type, number:c.number,
+      fights:c.fights.map(f=>({id:f.id,aId:f.aId,bId:f.bId,isTitle:f.isTitle,result:f.result})) };
+  }else{
+    draft=newCardDraft();
+  }
+  renderCardEditor();
+}
+function renderCardEditor(){
+  const body=el(`<div class="editor"></div>`);
+  const sug=suggestCard(draft);
+  const typeLabel={numbered:"UFC (numerado)",espn:"UFC on ESPN",fn:"UFC Fight Night"};
+  const previewNumber = draft.number!==null?draft.number : (sug.type==="numbered"?S.counters.numbered:sug.type==="espn"?S.counters.espn:S.counters.fightNight);
+  body.appendChild(el(`<div class="form-row"><label>Data do card</label><input type="date" id="edDate" value="${draft.date}"></div>`));
+  body.appendChild(el(`<div class="form-row"><label>Local (opcional, p/ Fight Night)</label><input type="text" id="edLoc" placeholder="Las Vegas" value="${esc(draft.location)}"></div>`));
+  const sugBox=el(`<div class="suggest">Sugestão: <strong>${typeLabel[sug.type]}</strong> · popularidade média ${sug.avg.toFixed(0)}${sug.title?" · 🏆 luta de cinturão":""}<br>Nome: <strong>${esc(autoName(sug.type,previewNumber,draft.location))}</strong></div>`);
+  body.appendChild(sugBox);
+  body.appendChild(el(`<div class="form-row"><label>Nome do card (deixe vazio p/ automático)</label><input type="text" id="edName" value="${esc(draft.name||"")}" placeholder="${esc(autoName(sug.type,previewNumber,draft.location))}"></div>`));
+  const typeSel=el(`<div class="form-row"><label>Tipo (override)</label><select id="edType"><option value="">Automático</option><option value="numbered">UFC numerado</option><option value="espn">UFC on ESPN</option><option value="fn">Fight Night</option></select></div>`);
+  body.appendChild(typeSel);
+  setTimeout(()=>{ const ts=$("#edType"); if(ts) ts.value=draft.type||""; },0);
+
+  const fightsWrap=el(`<div class="ed-fights"></div>`);
+  body.appendChild(fightsWrap);
+  draft.fights.forEach((ft,idx)=>fightsWrap.appendChild(fightEditorRow(ft,idx)));
+  const addBtn=btn("+ Adicionar luta","ghost",()=>{
+    if(draft.fights.length>=CFG.maxFights){ alert("Máximo de "+CFG.maxFights+" lutas."); return; }
+    draft.fights.push({id:"tmp"+Date.now()+Math.random(),aId:"",bId:"",isTitle:false,result:null});
+    syncEditorInputs(); renderCardEditor();
+  });
+  body.appendChild(addBtn);
+  const eligibleCount=Object.values(S.fighters).filter(f=>restInfo(f,draft.date).eligible).length;
+  if(eligibleCount < CFG.minFights*2) body.appendChild(el(`<div class="warn">⚠️ Apenas ${eligibleCount} lutadores elegíveis para esta data. Avance o tempo para liberar mais.</div>`));
+
+  const saveB=btn("Salvar card","primary",()=>{
+    syncEditorInputs();
+    const ok=saveCard(draft, $("#edName").value, $("#edType").value||null);
+    if(ok){ closeModal(); renderAll(); }
+  });
+  const cancelB=btn("Cancelar","ghost",closeModal);
+  openModal(modalShell(draft.id?"Editar card":"Criar novo card", body, [cancelB,saveB]));
+  $("#edDate").addEventListener("change",e=>{draft.date=e.target.value; renderCardEditor();});
+  $("#edLoc").addEventListener("input",e=>{draft.location=e.target.value;});
+}
+function syncEditorInputs(){
+  const d=$("#edDate"); if(d) draft.date=d.value;
+  const l=$("#edLoc"); if(l) draft.location=l.value;
+  const n=$("#edName"); if(n) draft.name=n.value;
+}
+function fightEditorRow(ft,idx){
+  const row=el(`<div class="ed-fight"></div>`);
+  const opts=eligibleOptions(ft);
+  const selA=el(`<select class="ed-sel" data-side="a">${opts(ft.aId)}</select>`);
+  const selB=el(`<select class="ed-sel" data-side="b">${opts(ft.bId)}</select>`);
+  selA.addEventListener("change",e=>{ft.aId=e.target.value; autoTitle(ft); refreshFightRow(row,ft);});
+  selB.addEventListener("change",e=>{ft.bId=e.target.value; autoTitle(ft); refreshFightRow(row,ft);});
+  const titleCb=el(`<label class="cb"><input type="checkbox" ${ft.isTitle?"checked":""}> Cinturão</label>`);
+  titleCb.querySelector("input").addEventListener("change",e=>{ft.isTitle=e.target.checked;});
+  const rm=btn("✕","danger small",()=>{draft.fights=draft.fights.filter(x=>x!==ft); syncEditorInputs(); renderCardEditor();});
+  const head=el(`<div class="ed-fight-head"><span>Luta ${idx+1}</span></div>`);
+  head.appendChild(rm);
+  row.appendChild(head);
+  row.appendChild(selA); row.appendChild(el(`<div class="vs-mid">vs</div>`)); row.appendChild(selB);
+  row.appendChild(titleCb);
+  const msg=el(`<div class="ed-msg"></div>`); row.appendChild(msg);
+  refreshFightRow(row,ft);
+  return row;
+}
+function autoTitle(ft){
+  if(ft.aId&&ft.bId){
+    const a=F(ft.aId),b=F(ft.bId);
+    ft.isTitle = (S.champions[a.div]===a.id&&a.div===b.div)||(S.champions[b.div]===b.id&&a.div===b.div);
+  }
+}
+function refreshFightRow(row,ft){
+  const msg=row.querySelector(".ed-msg");
+  const errs=validateFight(draft,ft.aId,ft.bId,ft.id);
+  msg.innerHTML=errs.map(e=>`<div class="${e.startsWith("Aviso")?"warn":"err"}">${esc(e)}</div>`).join("");
+  const cb=row.querySelector(".cb input"); if(cb) cb.checked=!!ft.isTitle;
+  // aviso de ranking distante
+  if(ft.aId&&ft.bId){
+    const ra=effRankForUpset(ft.aId), rb=effRankForUpset(ft.bId);
+    if(Math.abs(ra-rb)>=10) msg.appendChild(el(`<div class="warn">⚠️ Confronto distante no ranking (#${ra} vs #${rb}).</div>`));
+  }
+}
+function eligibleOptions(selectedId){
+  return (cur)=>{
+    let html='<option value="">— selecionar —</option>';
+    for(const d of DIVS){
+      const fs=Object.values(S.fighters).filter(f=>f.div===d.key).sort((a,b)=>effPoints(b)-effPoints(a));
+      if(!fs.length) continue;
+      html+=`<optgroup label="${d.name}">`;
+      fs.forEach(f=>{
+        const ok=restInfo(f,draft.date).eligible;
+        const rk=rankOf(f.id);
+        const label=(rk===0?"🏆 ":rk!==null?("#"+rk+" "):"")+f.name+(ok?"":" (descanso)");
+        html+=`<option value="${f.id}" ${f.id===cur?"selected":""} ${!ok&&f.id!==cur?"disabled":""}>${esc(label)}</option>`;
+      });
+      html+=`</optgroup>`;
+    }
+    return html;
+  };
+}
+
+/* ----- Inserir resultados ----- */
+function openResults(cardId){
+  const c=S.cards.find(x=>x.id===cardId);
+  const body=el(`<div class="results-editor"></div>`);
+  body.appendChild(el(`<div class="sub" style="margin-bottom:8px">${esc(c.name)} · ${fmtDate(c.date)}</div>`));
+  c.fights.forEach(ft=>{
+    const a=F(ft.aId), b=F(ft.bId);
+    const row=el(`<div class="res-fight"></div>`);
+    row.appendChild(el(`<div class="res-fight-title">${ft.isTitle?"🏆 ":""}${esc(a.name)} vs ${esc(b.name)}</div>`));
+    if(ft.result){
+      const w=ft.result.winnerId==="draw"?null:F(ft.result.winnerId);
+      row.appendChild(el(`<div class="done">✔ ${ft.result.winnerId==="draw"?"Empate":esc(w.name)} · ${ft.result.method}</div>`));
+    }else{
+      const winSel=el(`<select class="big"><option value="">Vencedor…</option><option value="${a.id}">${esc(a.name)}</option><option value="${b.id}">${esc(b.name)}</option><option value="draw">Empate</option></select>`);
+      const methSel=el(`<select class="big"><option value="ko">Nocaute (KO/TKO)</option><option value="sub">Finalização</option><option value="ud">Decisão unânime</option><option value="sd">Decisão dividida</option><option value="dq">Desqualificação</option><option value="draw">Empate</option></select>`);
+      const roundIn=el(`<input type="number" min="1" max="5" placeholder="Round" class="small-in">`);
+      const timeIn=el(`<input type="text" placeholder="Tempo (ex 2:35)" class="small-in">`);
+      const conf=btn("Confirmar","primary",()=>{
+        const w=winSel.value; if(!w){ alert("Escolha o vencedor ou empate."); return; }
+        let m=methSel.value; if(w==="draw") m="draw";
+        enterResult(c.id, ft.id, w, m, roundIn.value, timeIn.value);
+        closeModal(); renderAll(); openResults(c.id);
+      });
+      row.appendChild(winSel); row.appendChild(methSel);
+      const rt=el(`<div class="rt-row"></div>`); rt.appendChild(roundIn); rt.appendChild(timeIn); row.appendChild(rt);
+      row.appendChild(conf);
+    }
+    body.appendChild(row);
+  });
+  openModal(modalShell("Inserir resultados", body, [btn("Fechar","ghost",closeModal)]));
+}
+
+/* ----- Ficha / editar / adicionar lutador ----- */
+function openFighter(id){
+  const f=F(id);
+  const rk=rankOf(id);
+  const p4pRank=getP4P().findIndex(x=>x.id===id)+1;
+  const body=el(`<div class="fighter-detail"></div>`);
+  body.appendChild(el(`<h2>${esc(f.name)} ${champBadge(f)}</h2>`));
+  body.appendChild(el(`<div class="fd-grid">
+    <div><span class="sub">Divisão</span><strong>${divName(f.div)}</strong></div>
+    <div><span class="sub">Ranking</span><strong>${rk===null?"fora do top":(rk===0?"Campeão":"#"+rk)}</strong></div>
+    <div><span class="sub">P4P</span><strong>${p4pRank>0?"#"+p4pRank:"—"}</strong></div>
+    <div><span class="sub">Cartel</span><strong>${record(f)}</strong></div>
+    <div><span class="sub">Rating</span><strong>${f.rating}</strong></div>
+    <div><span class="sub">Popularidade</span><strong>${f.pop}</strong></div>
+    <div><span class="sub">Sequência</span><strong>${streakTxt(f)}</strong></div>
+    <div><span class="sub">Pontos</span><strong>${effPoints(f).toFixed(1)}</strong></div>
+  </div>`));
+  body.appendChild(el(`<div class="fd-rest">${restLabel(f)}</div>`));
+  // trocar divisão
+  const divRow=el(`<div class="form-row"><label>Trocar de divisão</label><select id="fdDiv">${DIVS.map(d=>`<option value="${d.key}" ${d.key===f.div?"selected":""}>${d.name}</option>`).join("")}</select></div>`);
+  body.appendChild(divRow);
+  divRow.querySelector("select").addEventListener("change",e=>{ changeDivision(id,e.target.value); closeModal(); renderAll(); openFighter(F(id)?id:Object.keys(S.fighters).find(k=>S.fighters[k].name===f.name)); });
+  // histórico
+  const hist=el(`<div class="fd-hist"><h4>Histórico de lutas</h4></div>`);
+  if(!f.history.length) hist.appendChild(el(`<div class="empty">Sem lutas na simulação.</div>`));
+  [...f.history].reverse().forEach(h=>{
+    const opp=F(h.opponentId);
+    const rl={win:"Vitória",loss:"Derrota",draw:"Empate"}[h.result];
+    hist.appendChild(el(`<div class="hist-row ${h.result}"><span>${rl} vs ${esc(opp?opp.name:"?")}</span><span class="sub">${fmtDate(h.date)} · ${h.method}</span></div>`));
+  });
+  body.appendChild(hist);
+  const editB=btn("Editar dados","ghost",()=>{ closeModal(); openFighterForm(f); });
+  const removeB=btn("Remover","danger",()=>{ removeFighter(id); closeModal(); renderAll(); });
+  const champB=btn("Definir campeão","ghost",()=>{ setChampion(f.div,id); closeModal(); renderAll(); });
+  openModal(modalShell("Ficha do lutador", body, [editB,champB,removeB]));
+}
+function openFighterForm(existing){
+  const isEdit=!!existing;
+  const body=el(`<div class="fighter-form"></div>`);
+  body.appendChild(el(`<div class="form-row"><label>Nome</label><input type="text" id="ffName" value="${isEdit?esc(existing.name):""}"></div>`));
+  const divSel=el(`<div class="form-row"><label>Divisão</label><select id="ffDiv">${DIVS.map(d=>`<option value="${d.key}" ${isEdit&&existing.div===d.key?"selected":""}>${d.name}</option>`).join("")}</select></div>`);
+  body.appendChild(divSel);
+  const num=(id,label,val,min,max)=>el(`<div class="form-row"><label>${label}</label><input type="number" id="${id}" min="${min}" max="${max}" value="${val}"></div>`);
+  body.appendChild(num("ffRating","Rating (0–100)",isEdit?existing.rating:80,0,100));
+  body.appendChild(num("ffPop","Popularidade (0–100)",isEdit?existing.pop:60,0,100));
+  body.appendChild(num("ffW","Vitórias",isEdit?existing.w:0,0,200));
+  body.appendChild(num("ffL","Derrotas",isEdit?existing.l:0,0,200));
+  body.appendChild(num("ffD","Empates",isEdit?existing.d:0,0,200));
+  if(!isEdit && divSel) divSel.querySelector("select").value="WW";
+  const saveB=btn(isEdit?"Salvar":"Adicionar lutador","primary",()=>{
+    const data={ name:$("#ffName").value, div:$("#ffDiv").value,
+      rating:+$("#ffRating").value, pop:+$("#ffPop").value,
+      w:+$("#ffW").value, l:+$("#ffL").value, d:+$("#ffD").value };
+    if(isEdit){ editFighter(existing.id,data); if(data.div!==existing.div) changeDivision(existing.id,data.div); }
+    else { if(!addFighter(data)) return; }
+    closeModal(); renderAll();
+  });
+  openModal(modalShell(isEdit?"Editar lutador":"Adicionar lutador", body, [btn("Cancelar","ghost",closeModal),saveB]));
+}
+
+/* ---------- 5. INICIALIZAÇÃO / EVENTOS ---------- */
+
+function wireEvents(){
+  document.querySelectorAll(".nav-btn").forEach(b=>b.addEventListener("click",()=>switchTab(b.dataset.tab)));
+  $("#rankDivFilter").addEventListener("change",e=>{rankDivFilter=e.target.value; renderRankings();});
+  $("#fighterSearch").addEventListener("input",e=>{fighterSearch=e.target.value; renderFighters();});
+  $("#resEventFilter").addEventListener("change",e=>{resultsFilterEvent=e.target.value; renderResults();});
+  $("#resFighterFilter").addEventListener("input",e=>{resultsFilterFighter=e.target.value.trim(); renderResults();});
+  $("#btnNewCard").addEventListener("click",()=>openCardEditor(null));
+  $("#btnAddFighter").addEventListener("click",()=>openFighterForm(null));
+  $("#btnWeek").addEventListener("click",()=>advanceWeeks(1));
+  $("#btnNextEvent").addEventListener("click",advanceToNextEvent);
+  $("#btnSettings").addEventListener("click",openSettings);
+  // delegação: abrir ficha ao tocar em linhas
+  document.addEventListener("click",e=>{
+    const row=e.target.closest("[data-fid]");
+    if(row && !e.target.closest("button")) openFighter(row.dataset.fid);
+  });
+}
+function openSettings(){
+  const body=el(`<div class="settings"></div>`);
+  body.appendChild(el(`<p class="hint">Os dados são salvos automaticamente no navegador (localStorage). Use exportar/importar para backup.</p>`));
+  const exp=btn("Exportar dados (JSON)","primary",exportJSON);
+  const imp=btn("Importar dados (JSON)","ghost",()=>$("#importFile").click());
+  const file=el(`<input type="file" id="importFile" accept="application/json" style="display:none">`);
+  file.addEventListener("change",e=>{ if(e.target.files[0]) importJSON(e.target.files[0]); });
+  const reset=btn("Resetar tudo","danger",resetAll);
+  body.appendChild(exp); body.appendChild(imp); body.appendChild(file); body.appendChild(reset);
+  openModal(modalShell("Configurações / Backup", body, [btn("Fechar","ghost",closeModal)]));
+}
+
+function init(){
+  S = load() || buildInitialState();
+  save();
+  wireEvents();
+  renderAll();
+}
+document.addEventListener("DOMContentLoaded", init);
