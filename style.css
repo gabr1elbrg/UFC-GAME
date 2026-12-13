@@ -99,6 +99,12 @@ label{display:block; font-size:13px; color:var(--muted); margin-bottom:4px;}
 .others summary{cursor:pointer; color:var(--muted); font-size:14px; padding:6px 0;}
 .tag{background:var(--gold-d); color:#1a1a1a; font-size:10px; font-weight:800; padding:1px 5px; border-radius:5px; vertical-align:middle;}
 .tag.FL{background:var(--red); color:#fff;}
+.rank-move{font-size:10px; font-weight:800; padding:1px 5px; border-radius:5px; margin-left:4px; vertical-align:middle;}
+.rank-move.up{background:#12301f; color:var(--green);}
+.rank-move.down{background:#3a1416; color:#ff8a90;}
+.rank-move.new{background:#1e2a3a; color:#7fb3ff;}
+.rank-move.out{background:#2a2a2e; color:var(--muted);}
+.mini-fight .slot{display:inline-block; font-size:9px; font-weight:800; color:var(--gold); background:#241d08; border-radius:4px; padding:1px 5px; margin-right:6px; text-transform:uppercase; letter-spacing:.3px;}
 
 /* CARDS */
 .card-item{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:12px; margin-bottom:12px;}

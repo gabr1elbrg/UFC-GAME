@@ -178,6 +178,32 @@ function rankOf(id){
 }
 function effRankForUpset(id){ const r=rankOf(id); return r===null?CFG.topN+1:r; }
 
+// Variação de posição no ranking (marcador +/−). A base é o ranking pré-evento,
+// capturada ao inserir o 1º resultado de um card; persiste até o próximo evento.
+function snapshotRanks(){
+  const m={};
+  Object.values(S.fighters).forEach(f=>m[f.id]=null);
+  for(const d of DIVS){ const {rankMap}=getRanking(d.key); for(const id in rankMap) m[id]=rankMap[id]; }
+  return m;
+}
+function rankDeltaOf(id){
+  if(!S.rankBase) return null;
+  const base=S.rankBase[id]; const cur=rankOf(id);
+  if(base==null && cur==null) return null;
+  if(base==null && cur!=null) return {t:"NEW",cls:"new"};
+  if(base!=null && cur==null) return {t:"OUT",cls:"out"};
+  const d=base-cur;
+  if(d===0) return null;
+  return {t:(d>0?"+":"")+d, cls:d>0?"up":"down"};
+}
+// Rótulo de slot (estrutura real: prelims → main card → co-main → main event).
+function fightSlotLabel(idx,total){
+  if(idx===total-1) return "Main Event";
+  if(idx===total-2) return "Co-Main";
+  if(idx===total-3) return "Main Card";
+  return "Prelims";
+}
+
 // P4P: fórmula editável em CFG.p4p. Top N de todas as divisões.
 function p4pScore(f){
   const p=CFG.p4p;
@@ -313,21 +339,36 @@ function generateCardDraft(date,targetType){
   if(targetType==="fn") pairs=pairs.filter(p=>!p.isTitle);
   if(!pairs.length) return null;
   pairs.sort((x,y)=>y.score-x.score);
+  // Estrelas (pop>=80) são espalhadas pelos eventos do ano, nunca empilhadas:
+  // numerado até 3 (main+co-main), ESPN até 2, Fight Night até 1.
+  const starCap = targetType==="numbered"?3 : targetType==="espn"?2 : 1;
+  const isStar=f=>f.pop>=80;
   const used=new Set(), divCount={}, chosen=[]; let titles=0;
+  const starIds=new Set(); let starCount=0;
   const divCap=2; // não empilhar o card numa única divisão
-  const canTake=p=>!used.has(p.a.id)&&!used.has(p.b.id)&&(divCount[p.a.div]||0)<divCap&&(!p.isTitle||titles<titleCap);
-  const take=p=>{chosen.push(p);used.add(p.a.id);used.add(p.b.id);divCount[p.a.div]=(divCount[p.a.div]||0)+1;if(p.isTitle)titles++;};
+  const newStars=p=>[p.a,p.b].filter(f=>isStar(f)&&!starIds.has(f.id)).length;
+  const canTake=p=>!used.has(p.a.id)&&!used.has(p.b.id)&&(divCount[p.a.div]||0)<divCap
+    &&(!p.isTitle||titles<titleCap)&&(starCount+newStars(p)<=starCap);
+  const take=p=>{chosen.push(p);used.add(p.a.id);used.add(p.b.id);divCount[p.a.div]=(divCount[p.a.div]||0)+1;
+    if(p.isTitle)titles++;
+    [p.a,p.b].forEach(f=>{if(isStar(f)&&!starIds.has(f.id)){starIds.add(f.id);starCount++;}});};
   // 6) main event: cinturão no numerado, senão o de maior apelo
   let main = targetType==="numbered" ? pairs.find(p=>p.isTitle&&canTake(p)) : null;
   if(!main) main=pairs.find(p=>canTake(p));
   if(main) take(main);
-  // 5) saúde da divisão: garantir uma ranqueada, prospecto x veterano e construção
+  // co-main: a segunda maior luta
+  if(chosen.length<5){ const co=pairs.find(p=>canTake(p)); if(co) take(co); }
+  // 5) undercard (prelims/main card): ranqueada, prospecto x veterano, construção —
+  //    de preferência SEM estrelas, para não empilhar nomes grandes no mesmo evento.
   for(const role of ["ranked","prospect","build"]){
     if(chosen.length>=5) break;
-    const p=pairs.find(x=>x.role===role&&canTake(x));
+    const p=pairs.find(x=>x.role===role&&canTake(x)&&newStars(x)===0)||pairs.find(x=>x.role===role&&canTake(x));
     if(p) take(p);
   }
-  while(chosen.length<5){ const p=pairs.find(x=>canTake(x)); if(!p) break; take(p); }
+  while(chosen.length<5){
+    const p=pairs.find(x=>canTake(x)&&newStars(x)===0)||pairs.find(x=>canTake(x));
+    if(!p) break; take(p);
+  }
   if(chosen.length<5) return null;
   // 6) estrutura: intensidade crescente; a mais forte (cinturão no numerado) fecha como main event
   const ordered=chosen.slice().sort((x,y)=>x.intensity-y.intensity);
@@ -416,6 +457,8 @@ function enterResult(cardId, fightId, winnerId, method, round, time){
   const c=S.cards.find(x=>x.id===cardId); if(!c) return;
   const ft=c.fights.find(x=>x.id===fightId); if(!ft||ft.result) return;
   if(S.currentDate < c.date){ alert("Avance o tempo até a data do card ("+fmtDate(c.date)+") antes de inserir resultados."); return; }
+  // 1º resultado deste card: congela o ranking pré-evento para os marcadores +/−
+  if(!c.fights.some(f=>f.result)) S.rankBase=snapshotRanks();
   const a=F(ft.aId), b=F(ft.bId);
   const isDraw = winnerId==="draw";
   const winner = isDraw?null:F(winnerId);
@@ -541,9 +584,11 @@ function renderRankings(){
 }
 function rankRow(f,rank,isChamp){
   const r=rank===null?"—":rank;
+  const mv=rankDeltaOf(f.id);
+  const mvHtml=mv?`<span class="rank-move ${mv.cls}">${mv.t}</span>`:"";
   return el(`<div class="rank-row ${isChamp?"champ":""}" data-fid="${f.id}">
     <span class="rank-pos">${isChamp?"🏆":r}</span>
-    <span class="rank-name">${esc(f.name)} ${champBadge(f)}</span>
+    <span class="rank-name">${esc(f.name)} ${champBadge(f)} ${mvHtml}</span>
     <span class="rank-pts">${effPoints(f).toFixed(1)} pts</span>
     <span class="rank-rec">${record(f)}</span>
     <span class="rank-streak">${streakTxt(f)}</span>
@@ -584,10 +629,11 @@ function renderCards(){
       <div class="card-actions"></div>
     </div>`);
     const fl=card.querySelector(".card-fights");
-    c.fights.forEach(ft=>{
+    c.fights.forEach((ft,idx)=>{
       const a=F(ft.aId), b=F(ft.bId);
       const res=ft.result?resultShort(ft):"vs";
-      fl.appendChild(el(`<div class="mini-fight ${ft.isTitle?"title":""}">${ft.isTitle?"🏆 ":""}${esc(a?a.name:"?")} <span class="vs">${res}</span> ${esc(b?b.name:"?")}</div>`));
+      const slot=fightSlotLabel(idx,c.fights.length);
+      fl.appendChild(el(`<div class="mini-fight ${ft.isTitle?"title":""}"><span class="slot">${slot}</span>${ft.isTitle?"🏆 ":""}${esc(a?a.name:"?")} <span class="vs">${res}</span> ${esc(b?b.name:"?")}</div>`));
     });
     const act=card.querySelector(".card-actions");
     if(st==="scheduled") act.appendChild(btn("Editar","ghost",()=>openCardEditor(c.id)));
@@ -772,7 +818,7 @@ function fightEditorRow(ft,idx){
   const titleCb=el(`<label class="cb"><input type="checkbox" ${ft.isTitle?"checked":""}> Cinturão</label>`);
   titleCb.querySelector("input").addEventListener("change",e=>{ft.isTitle=e.target.checked;});
   const rm=btn("✕","danger small",()=>{draft.fights=draft.fights.filter(x=>x!==ft); syncEditorInputs(); renderCardEditor();});
-  const head=el(`<div class="ed-fight-head"><span>Luta ${idx+1}</span></div>`);
+  const head=el(`<div class="ed-fight-head"><span>Luta ${idx+1} · ${fightSlotLabel(idx,draft.fights.length)}</span></div>`);
   head.appendChild(rm);
   row.appendChild(head);
   row.appendChild(selA); row.appendChild(el(`<div class="vs-mid">vs</div>`)); row.appendChild(selB);
@@ -943,6 +989,7 @@ function openSettings(){
 
 function init(){
   S = load() || buildInitialState();
+  if(!S.rankBase) S.rankBase=snapshotRanks();
   save();
   wireEvents();
   renderAll();
