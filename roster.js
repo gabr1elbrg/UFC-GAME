@@ -193,3 +193,45 @@ window.UFC_FL = ["Josh Hokit","Joaquin Buckley","Benoit Saint Denis","Patricio P
 
 // Tag "CAF": os 22 lutadores sugeridos para criar.
 window.UFC_CAF = ["Carlos Ulberg","Reinier de Ridder","Caio Borralho","Nassourdine Imavov","Brendan Allen","Sean Brady","Michael Morales","Ian Machado Garry","Carlos Prates","Geoff Neal","Mauricio Ruffy","Movsar Evloev","Diego Lopes","Jean Silva","Lerone Murphy","Kevin Vallejos","Umar Nurmagomedov","Payton Talbott","Joshua Van","Manel Kape","Tatsuro Taira","Steve Erceg"];
+
+// Arquétipos de estilo (p/ matchup estilístico no gerador de card).
+// striker | grappler | wrestler | pressure | counter. Demais = "balanced".
+window.UFC_STYLES = {
+  "Islam Makhachev":"grappler","Khamzat Chimaev":"wrestler","Merab Dvalishvili":"wrestler",
+  "Umar Nurmagomedov":"grappler","Arman Tsarukyan":"wrestler","Beneil Dariush":"grappler",
+  "Mateusz Gamrot":"wrestler","Charles Oliveira":"grappler","Movsar Evloev":"wrestler",
+  "Reinier de Ridder":"grappler","Caio Borralho":"grappler","Nassourdine Imavov":"striker",
+  "Brendan Allen":"grappler","Bo Nickal":"wrestler","Shara Magomedov":"striker",
+  "Sean Strickland":"counter","Dricus du Plessis":"pressure","Israel Adesanya":"counter",
+  "Robert Whittaker":"counter","Jared Cannonier":"striker","Marvin Vettori":"pressure",
+  "Paulo Costa":"pressure","Kevin Holland":"striker","Alex Pereira":"striker",
+  "Magomed Ankalaev":"counter","Jiri Prochazka":"pressure","Jan Blachowicz":"counter",
+  "Aleksandar Rakic":"striker","Johnny Walker":"striker","Khalil Rountree Jr.":"striker",
+  "Carlos Ulberg":"striker","Tom Aspinall":"striker","Sergei Pavlovich":"striker",
+  "Ciryl Gane":"striker","Curtis Blaydes":"wrestler","Alexander Volkov":"striker",
+  "Derrick Lewis":"striker","Francis Ngannou":"striker","Josh Hokit":"wrestler",
+  "Justin Gaethje":"pressure","Ilia Topuria":"pressure","Max Holloway":"pressure",
+  "Dustin Poirier":"pressure","Paddy Pimblett":"grappler","Benoit Saint Denis":"pressure",
+  "Mauricio Ruffy":"striker","Rafael Fiziev":"striker","Daniel Hooker":"striker",
+  "Conor McGregor":"counter","Diego Lopes":"pressure","Jean Silva":"pressure",
+  "Lerone Murphy":"counter","Kevin Vallejos":"pressure","Patricio Pitbull":"pressure",
+  "Brian Ortega":"grappler","Yair Rodriguez":"striker","Calvin Kattar":"striker",
+  "Josh Emmett":"pressure","Arnold Allen":"counter","Alexander Volkanovski":"pressure",
+  "Petr Yan":"counter","Sean O'Malley":"counter","Song Yadong":"striker",
+  "Cory Sandhagen":"striker","Payton Talbott":"striker","Marlon Vera":"counter",
+  "Deiveson Figueiredo":"pressure","Aljamain Sterling":"wrestler","Raul Rosas Jr.":"grappler",
+  "Joshua Van":"pressure","Alexandre Pantoja":"grappler","Manel Kape":"striker",
+  "Brandon Royval":"pressure","Brandon Moreno":"pressure","Tatsuro Taira":"grappler",
+  "Kyoji Horiguchi":"striker","Steve Erceg":"grappler","Ian Machado Garry":"striker",
+  "Carlos Prates":"striker","Michael Morales":"striker","Jack Della Maddalena":"pressure",
+  "Sean Brady":"grappler","Belal Muhammad":"wrestler","Leon Edwards":"counter",
+  "Kamaru Usman":"wrestler","Colby Covington":"wrestler","Gilbert Burns":"grappler",
+  "Joaquin Buckley":"striker","Geoff Neal":"striker","Shavkat Rakhmonov":"pressure",
+  "Vicente Luque":"pressure","Stephen Thompson":"counter","Rafael dos Anjos":"pressure",
+  "Zhang Weili":"pressure","Mackenzie Dern":"grappler","Tatiana Suarez":"wrestler",
+  "Rose Namajunas":"counter","Valentina Shevchenko":"counter","Alexa Grasso":"counter",
+  "Manon Fiorot":"striker","Erin Blanchfield":"grappler","Amanda Nunes":"pressure",
+  "Julianna Pena":"pressure","Raquel Pennington":"pressure","Holly Holm":"counter",
+  "Cris Cyborg":"pressure","Jessica Andrade":"pressure","Amanda Lemos":"striker",
+  "Amanda Ribas":"grappler","Molly McCann":"pressure"
+};

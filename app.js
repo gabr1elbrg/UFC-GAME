@@ -243,6 +243,113 @@ function newCardDraft(date){
   return { id:null, date:date||addDays(S.currentDate,7), location:"", fights:[], name:"", type:null, number:null };
 }
 
+/* ---------- GERAÇÃO AUTOMÁTICA DE CARD ----------
+   Critérios em ordem de peso:
+   1) disponibilidade real (descanso + sem outro card próximo)
+   2) ranking + performance recente (sequência, finalizações)
+   3) apelo comercial (popularidade, ajustado ao tipo de card)
+   4) matchup estilístico (striker x grappler, pressão x counter)
+   5) saúde da divisão (ranqueadas, prospecto x veterano, construção, filler)
+   6) estrutura (prelims abrem, main card sobe, main event fecha)
+   Gera 5 lutas, cada uma dentro da mesma divisão, respeitando o tipo de card. */
+
+function styleOf(f){ return (window.UFC_STYLES&&window.UFC_STYLES[f.name])||"balanced"; }
+
+// 1) Disponibilidade: descanso completo na data e sem outro card não-concluído por perto.
+function eligibleForDate(date){
+  const busy=new Set();
+  S.cards.forEach(c=>{
+    if(cardCompleted(c)) return;
+    if(Math.abs(daysBetween(c.date,date))<=REST_DAYS){
+      c.fights.forEach(ft=>{busy.add(ft.aId);busy.add(ft.bId);});
+    }
+  });
+  return Object.values(S.fighters).filter(f=>restInfo(f,date).eligible && !busy.has(f.id));
+}
+function finishesRecent(f){
+  return f.history.slice(-3).filter(h=>h.result==="win"&&(h.method==="ko"||h.method==="sub")).length;
+}
+// 5) Papel da luta para equilibrar o card.
+function pairRole(a,b,ra,rb){
+  if(ra===0||rb===0) return "title";
+  if(ra!==null&&rb!==null) return "ranked";
+  const vetA=(a.w+a.l)>=20, vetB=(b.w+b.l)>=20;
+  const prosA=a.rating>=82&&ra===null, prosB=b.rating>=82&&rb===null;
+  if((prosA&&vetB)||(prosB&&vetA)) return "prospect";
+  if(a.pop>=55&&b.pop>=55) return "build";
+  return "filler";
+}
+function scorePair(a,b,targetType){
+  const ra=rankOf(a.id), rb=rankOf(b.id);
+  const ea=effRankForUpset(a.id), eb=effRankForUpset(b.id);
+  const popAvg=(a.pop+b.pop)/2;
+  let s=Math.max(0,12-Math.abs(ea-eb))*1.2;          // 2) proximidade no ranking
+  if(ra!==null&&rb!==null) s+=8;                      // 2) luta ranqueada
+  s+=(a.streak+b.streak)*1.5 + (finishesRecent(a)+finishesRecent(b))*2; // 2) performance
+  const target=targetType==="numbered"?85:targetType==="espn"?72:targetType==="fn"?55:popAvg;
+  s+=popAvg*0.35 - Math.abs(popAvg-target)*0.25;      // 3) apelo comercial p/ o tipo
+  const sa=styleOf(a), sb=styleOf(b);                 // 4) contraste estilístico
+  const contrast=(sa==="striker"&&(sb==="grappler"||sb==="wrestler"))||(sb==="striker"&&(sa==="grappler"||sa==="wrestler"))
+    ||(sa==="pressure"&&sb==="counter")||(sb==="pressure"&&sa==="counter");
+  if(contrast) s+=6;
+  s+=Math.max(0,8-Math.abs(a.rating-b.rating))*0.5;   // competitividade
+  const role=pairRole(a,b,ra,rb);
+  if(role==="title") s+=20;
+  const intensity=popAvg + (role==="title"?100:0) + (ra!==null&&rb!==null?15:0) + Math.max(0,12-Math.abs(ea-eb));
+  return {a,b,score:s,role,popAvg,intensity,isTitle:role==="title"};
+}
+function generateCardDraft(date,targetType){
+  const pool=eligibleForDate(date);
+  if(pool.length<10) return null;
+  const byDiv={};
+  pool.forEach(f=>{(byDiv[f.div]=byDiv[f.div]||[]).push(f);});
+  let pairs=[];
+  for(const div in byDiv){
+    const fs=byDiv[div];
+    for(let i=0;i<fs.length;i++)for(let j=i+1;j<fs.length;j++) pairs.push(scorePair(fs[i],fs[j],targetType));
+  }
+  // cinturão por tipo: numerado até 2, ESPN até 1, Fight Night nenhum
+  const titleCap = targetType==="numbered"?2 : targetType==="espn"?1 : 0;
+  if(targetType==="fn") pairs=pairs.filter(p=>!p.isTitle);
+  if(!pairs.length) return null;
+  pairs.sort((x,y)=>y.score-x.score);
+  const used=new Set(), divCount={}, chosen=[]; let titles=0;
+  const divCap=2; // não empilhar o card numa única divisão
+  const canTake=p=>!used.has(p.a.id)&&!used.has(p.b.id)&&(divCount[p.a.div]||0)<divCap&&(!p.isTitle||titles<titleCap);
+  const take=p=>{chosen.push(p);used.add(p.a.id);used.add(p.b.id);divCount[p.a.div]=(divCount[p.a.div]||0)+1;if(p.isTitle)titles++;};
+  // 6) main event: cinturão no numerado, senão o de maior apelo
+  let main = targetType==="numbered" ? pairs.find(p=>p.isTitle&&canTake(p)) : null;
+  if(!main) main=pairs.find(p=>canTake(p));
+  if(main) take(main);
+  // 5) saúde da divisão: garantir uma ranqueada, prospecto x veterano e construção
+  for(const role of ["ranked","prospect","build"]){
+    if(chosen.length>=5) break;
+    const p=pairs.find(x=>x.role===role&&canTake(x));
+    if(p) take(p);
+  }
+  while(chosen.length<5){ const p=pairs.find(x=>canTake(x)); if(!p) break; take(p); }
+  if(chosen.length<5) return null;
+  // 6) estrutura: intensidade crescente; a mais forte (cinturão no numerado) fecha como main event
+  const ordered=chosen.slice().sort((x,y)=>x.intensity-y.intensity);
+  const draft=newCardDraft(date);
+  draft.type=targetType;
+  draft.fights=ordered.map((p,i)=>({id:"gen"+Date.now()+"_"+i,aId:p.a.id,bId:p.b.id,isTitle:p.isTitle,result:null}));
+  return draft;
+}
+function openAutoCard(){
+  const body=el(`<div class="auto-card"></div>`);
+  body.appendChild(el(`<p class="hint">Gera 5 lutas por disponibilidade, ranking/performance, apelo comercial, estilo e saúde da divisão, dentro do tipo de card escolhido. Você revisa/edita antes de salvar.</p>`));
+  body.appendChild(el(`<div class="form-row"><label>Data do card</label><input type="date" id="acDate" value="${addDays(S.currentDate,7)}"></div>`));
+  body.appendChild(el(`<div class="form-row"><label>Tipo de card</label><select id="acType"><option value="numbered">UFC numerado (PPV)</option><option value="espn">UFC on ESPN</option><option value="fn">UFC Fight Night</option></select></div>`));
+  const gen=btn("Gerar 5 lutas","primary",()=>{
+    const date=$("#acDate").value, type=$("#acType").value;
+    const d=generateCardDraft(date,type);
+    if(!d){ alert("Não há lutadores elegíveis suficientes para 5 lutas nesta data. Avance o tempo no calendário para liberar o descanso."); return; }
+    draft=d; closeModal(); renderCardEditor();
+  });
+  openModal(modalShell("Gerar card automático", body, [btn("Cancelar","ghost",closeModal),gen]));
+}
+
 // Validação de um confronto: descanso na data do card + não repetir no card.
 function validateFight(card, aId, bId, ignoreFightId){
   const errs=[];
@@ -811,6 +918,7 @@ function wireEvents(){
   $("#resEventFilter").addEventListener("change",e=>{resultsFilterEvent=e.target.value; renderResults();});
   $("#resFighterFilter").addEventListener("input",e=>{resultsFilterFighter=e.target.value.trim(); renderResults();});
   $("#btnNewCard").addEventListener("click",()=>openCardEditor(null));
+  $("#btnAutoCard").addEventListener("click",openAutoCard);
   $("#btnAddFighter").addEventListener("click",()=>openFighterForm(null));
   $("#btnWeek").addEventListener("click",()=>advanceWeeks(1));
   $("#btnNextEvent").addEventListener("click",advanceToNextEvent);
