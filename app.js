@@ -453,6 +453,55 @@ function deleteCard(id){
 }
 
 // Inserir resultado de uma luta → atualiza cartel, pontos, ranking, P4P, descanso.
+/* ---------- SIMULAÇÃO DE LUTAS ----------
+   Probabilidade ponderada pelas qualidades (rating + momento + ranking +
+   finalizações recentes), pendendo ao melhor, mas com upset possível. */
+function fightRating(f){
+  let r=f.rating;
+  r+=Math.max(-3,Math.min(3,f.streak*0.7));        // momento (sequência)
+  const rk=rankOf(f.id);
+  if(rk===0) r+=2; else if(rk!==null&&rk<=5) r+=1; // topo do ranking
+  r+=finishesRecent(f)*0.5;                         // finalizações recentes
+  return r;
+}
+function winProb(a,b){
+  const ra=fightRating(a), rb=fightRating(b);
+  return 1/(1+Math.pow(10,(rb-ra)/12)); // Elo-like: +10 de rating ~ 85%
+}
+function simulateOutcome(a,b,isTitle){
+  const winner = Math.random()<winProb(a,b) ? a : b;
+  const gap=Math.abs(fightRating(a)-fightRating(b));
+  const wStyle=styleOf(winner);
+  let pFinish=0.38 + gap*0.012;
+  if(wStyle==="striker"||wStyle==="grappler"||wStyle==="wrestler") pFinish+=0.10;
+  pFinish=Math.max(0.15,Math.min(0.8,pFinish));
+  const maxRounds=isTitle?5:3;
+  let method,round,time;
+  if(Math.random()<pFinish){
+    const ko=(wStyle==="grappler"||wStyle==="wrestler") ? Math.random()<0.25 : Math.random()<0.75;
+    method=ko?"ko":"sub";
+    round=1+Math.floor(Math.random()*Math.random()*maxRounds); // rounds cedo mais prováveis
+    const sec=Math.floor(Math.random()*300);
+    time=Math.floor(sec/60)+":"+String(sec%60).padStart(2,"0");
+  }else{
+    method=Math.random()<0.72?"ud":"sd";
+    round=maxRounds; time="5:00";
+  }
+  return {winnerId:winner.id, method, round, time};
+}
+function simulateFight(cardId,fightId){
+  const c=S.cards.find(x=>x.id===cardId); if(!c) return;
+  const ft=c.fights.find(x=>x.id===fightId); if(!ft||ft.result) return;
+  if(S.currentDate<c.date){ alert("Avance o tempo até a data do card antes de simular."); return; }
+  const o=simulateOutcome(F(ft.aId),F(ft.bId),ft.isTitle);
+  enterResult(cardId,fightId,o.winnerId,o.method,o.round,o.time);
+}
+function simulateCard(cardId){
+  const c=S.cards.find(x=>x.id===cardId); if(!c) return;
+  if(S.currentDate<c.date){ alert("Avance o tempo até a data do card antes de simular."); return; }
+  c.fights.forEach(ft=>{ if(!ft.result) simulateFight(cardId,ft.id); });
+}
+
 function enterResult(cardId, fightId, winnerId, method, round, time){
   const c=S.cards.find(x=>x.id===cardId); if(!c) return;
   const ft=c.fights.find(x=>x.id===fightId); if(!ft||ft.result) return;
@@ -492,6 +541,7 @@ function enterResult(cardId, fightId, winnerId, method, round, time){
   ft.result={ winnerId: isDraw?"draw":winner.id, method, round:round||null, time:time||null };
   S.results.push({ id:"r"+(S.nextResultId++), date:c.date, eventId:c.id, eventName:c.name,
     aId:a.id, bId:b.id, winnerId:ft.result.winnerId, method, round:round||null, time:time||null });
+  if(cardCompleted(c) && !c.completedDate) c.completedDate=S.currentDate;
   save();
 }
 
@@ -612,10 +662,18 @@ function renderP4P(){
   wrap.appendChild(el(`<p class="hint">P4P = (pontos×${CFG.p4p.divPointsMult}) + (rating×${CFG.p4p.ratingMult}) + (pop×${CFG.p4p.popMult}) + (vitórias s/ top5×${CFG.p4p.top5WinBonus}) + (campeão +${CFG.p4p.champBonus}).</p>`));
 }
 
+// Card concluído há pelo menos 1 semana sai da exibição (resultados permanecem).
+function cardHidden(c){
+  if(!cardCompleted(c)) return false;
+  const done=c.completedDate||c.date;
+  return daysBetween(done,S.currentDate)>=7;
+}
 function renderCards(){
   const wrap=$("#cardsBody"); wrap.innerHTML="";
-  const cards=[...S.cards].sort((a,b)=>a.date.localeCompare(b.date));
-  if(!cards.length) wrap.appendChild(el(`<div class="empty">Nenhum card criado. Toque em “Criar novo card”.</div>`));
+  const all=[...S.cards].sort((a,b)=>a.date.localeCompare(b.date));
+  const cards=all.filter(c=>!cardHidden(c));
+  const hiddenN=all.length-cards.length;
+  if(!cards.length) wrap.appendChild(el(`<div class="empty">Nenhum card ativo. Crie ou gere um card.${hiddenN?" ("+hiddenN+" concluídos ocultados)":""}</div>`));
   for(const c of cards){
     const st=cardStatus(c);
     const stLabel={scheduled:"Agendado",awaiting:"Aguardando resultados",completed:"Concluído"}[st];
@@ -633,14 +691,17 @@ function renderCards(){
       const a=F(ft.aId), b=F(ft.bId);
       const res=ft.result?resultShort(ft):"vs";
       const slot=fightSlotLabel(idx,c.fights.length);
-      fl.appendChild(el(`<div class="mini-fight ${ft.isTitle?"title":""}"><span class="slot">${slot}</span>${ft.isTitle?"🏆 ":""}${esc(a?a.name:"?")} <span class="vs">${res}</span> ${esc(b?b.name:"?")}</div>`));
+      const dv=a?divShort(a.div):"";
+      fl.appendChild(el(`<div class="mini-fight ${ft.isTitle?"title":""}"><span class="slot">${slot}</span><span class="div-tag">${dv}</span>${ft.isTitle?"🏆 ":""}${esc(a?a.name:"?")} <span class="vs">${res}</span> ${esc(b?b.name:"?")}</div>`));
     });
     const act=card.querySelector(".card-actions");
     if(st==="scheduled") act.appendChild(btn("Editar","ghost",()=>openCardEditor(c.id)));
+    if(st==="awaiting") act.appendChild(btn("🎲 Simular card","ghost",()=>{simulateCard(c.id); renderAll();}));
     if(st==="awaiting"||st==="completed") act.appendChild(btn("Inserir resultados","primary",()=>openResults(c.id)));
     act.appendChild(btn("Excluir","danger",()=>deleteCard(c.id)));
     wrap.appendChild(card);
   }
+  if(hiddenN) wrap.appendChild(el(`<div class="hint">${hiddenN} card(s) concluído(s) há +1 semana ocultados — resultados mantidos na aba Resultados.</div>`));
 }
 function resultShort(ft){
   if(!ft.result) return "vs";
@@ -868,14 +929,22 @@ function openResults(cardId){
   const c=S.cards.find(x=>x.id===cardId);
   const body=el(`<div class="results-editor"></div>`);
   body.appendChild(el(`<div class="sub" style="margin-bottom:8px">${esc(c.name)} · ${fmtDate(c.date)}</div>`));
+  const pending=c.fights.some(ft=>!ft.result);
+  if(pending && S.currentDate>=c.date){
+    const all=btn("🎲 Simular todas as lutas","primary",()=>{ simulateCard(c.id); closeModal(); renderAll(); openResults(c.id); });
+    all.style.marginBottom="12px"; body.appendChild(all);
+  }
   c.fights.forEach(ft=>{
     const a=F(ft.aId), b=F(ft.bId);
     const row=el(`<div class="res-fight"></div>`);
-    row.appendChild(el(`<div class="res-fight-title">${ft.isTitle?"🏆 ":""}${esc(a.name)} vs ${esc(b.name)}</div>`));
+    row.appendChild(el(`<div class="res-fight-title">${ft.isTitle?"🏆 ":""}<span class="div-tag">${divShort(a.div)}</span> ${esc(a.name)} vs ${esc(b.name)}</div>`));
     if(ft.result){
       const w=ft.result.winnerId==="draw"?null:F(ft.result.winnerId);
       row.appendChild(el(`<div class="done">✔ ${ft.result.winnerId==="draw"?"Empate":esc(w.name)} · ${ft.result.method}</div>`));
     }else{
+      const pa=winProb(a,b);
+      const last=n=>esc(n.split(" ").slice(-1)[0]);
+      row.appendChild(el(`<div class="odds-row"><span class="odds">${last(a.name)} ${Math.round(pa*100)}% × ${Math.round((1-pa)*100)}% ${last(b.name)}</span></div>`));
       const winSel=el(`<select class="big"><option value="">Vencedor…</option><option value="${a.id}">${esc(a.name)}</option><option value="${b.id}">${esc(b.name)}</option><option value="draw">Empate</option></select>`);
       const methSel=el(`<select class="big"><option value="ko">Nocaute (KO/TKO)</option><option value="sub">Finalização</option><option value="ud">Decisão unânime</option><option value="sd">Decisão dividida</option><option value="dq">Desqualificação</option><option value="draw">Empate</option></select>`);
       const roundIn=el(`<input type="number" min="1" max="5" placeholder="Round" class="small-in">`);
@@ -886,9 +955,10 @@ function openResults(cardId){
         enterResult(c.id, ft.id, w, m, roundIn.value, timeIn.value);
         closeModal(); renderAll(); openResults(c.id);
       });
+      const sim=btn("🎲 Simular","ghost",()=>{ simulateFight(c.id,ft.id); closeModal(); renderAll(); openResults(c.id); });
       row.appendChild(winSel); row.appendChild(methSel);
       const rt=el(`<div class="rt-row"></div>`); rt.appendChild(roundIn); rt.appendChild(timeIn); row.appendChild(rt);
-      row.appendChild(conf);
+      const acts=el(`<div class="res-actions"></div>`); acts.appendChild(conf); acts.appendChild(sim); row.appendChild(acts);
     }
     body.appendChild(row);
   });
