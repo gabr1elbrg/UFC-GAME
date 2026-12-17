@@ -74,8 +74,9 @@ function buildInitialState(){
     currentDate: CFG.startDate,
     fighters, champions,
     cards:[], results:[],
+    rivalries:{}, interactions:[],
     counters:{ numbered:CFG.numberedStart, espn:CFG.espnStart, fightNight:CFG.fightNightStart },
-    nextCardId:1, nextFightId:1, nextResultId:1
+    nextCardId:1, nextFightId:1, nextResultId:1, nextInteractionId:1
   };
 }
 
@@ -223,8 +224,125 @@ function getP4P(){
 
 /* ---------- 3. AÇÕES ---------- */
 
+/* ---------- PERSONALIDADE / RIVALIDADE / INTERAÇÕES / POPULARIDADE ---------- */
+function personalityOf(f){ return (window.UFC_PERSONALITY&&window.UFC_PERSONALITY[f.name])||"peace"; }
+const PERSON_LABEL={trash:"Trash talk",peace:"Em paz",reactive:"Reativo"};
+function rivalryKey(a,b){ return [a.id,b.id].sort().join("|"); }
+function rivalryScore(a,b){ const r=S.rivalries&&S.rivalries[rivalryKey(a,b)]; return r?r.score:0; }
+function addRivalry(a,b,amt){
+  if(!S.rivalries) S.rivalries={};
+  const k=rivalryKey(a,b);
+  const r=S.rivalries[k]||(S.rivalries[k]={a:a.id,b:b.id,score:0,last:null});
+  r.score=Math.max(0,Math.min(100,r.score+amt)); r.last=S.currentDate;
+}
+function adjustPop(f,amt){ f.pop=Math.max(0,Math.min(100,Math.round(f.pop+amt))); }
+function lastMutualDate(a,b){
+  let best=null;
+  for(const h of a.history){ if(h.opponentId===b.id && (!best||h.date>best)) best=h.date; }
+  return best;
+}
+function recentOpponentId(f){ return f.history.length?f.history[f.history.length-1].opponentId:null; }
+// Rematch sem motivo é bloqueado (exceto cinturão): última luta ou encontro recente.
+function isRepeat(a,b){
+  if(recentOpponentId(a)===b.id||recentOpponentId(b)===a.id) return true;
+  const d=lastMutualDate(a,b);
+  return d!==null && daysBetween(d,S.currentDate)<200;
+}
+const CALLOUTS=[
+  "chama {t} pra resolver no octógono: 'Você não aguenta cinco rounds comigo.'",
+  "provoca {t}: 'Seu cartel é uma piada. Me dá essa luta.'",
+  "desafia {t} pelo cinturão: 'Você é campeão de papel. Eu sou o de verdade.'",
+  "cutuca {t}: 'Todo mundo sabe que você foge de mim. Para de se esconder.'",
+  "manda recado a {t}: 'Assina o contrato ou continua sendo meu fã.'",
+  "ri de {t}: 'Última luta foi sorte. Na próxima eu te apago.'"
+];
+const RESP_TRASH=[
+  "responde na mesma moeda: 'Você fala muito pra quem apanha calado.'",
+  "escala: 'Eu te nocauteio e ainda faço você pedir desculpa.'",
+  "devolve: 'Sua boca escreve cheque que seu queixo não paga.'"
+];
+const RESP_REACTIVE=[
+  "responde com raiva: 'Fala isso na minha cara dentro do octógono.'",
+  "reage: 'Você acabou de ganhar sua surra. Assina a luta.'",
+  "não deixa barato: 'Guarda essas palavras. Vou te cobrar em round.'"
+];
+const RESP_PEACE=[
+  "ignora: 'Prefiro responder no octógono. Sem circo.'",
+  "responde frio: 'Respeito, mas não vou entrar nesse jogo.'",
+  "nem liga: 'Minha resposta é a minha mão levantada.'"
+];
+function pick(arr){ return arr[Math.floor(Math.random()*arr.length)]; }
+function generateInteractions(n){
+  if(!S.interactions) S.interactions=[];
+  const all=Object.values(S.fighters);
+  for(let i=0;i<n;i++){
+    const weighted=[];
+    all.forEach(f=>{
+      const p=personalityOf(f);
+      let w=p==="trash"?4:p==="reactive"?1.5:0.3;
+      if(f.streak>=2) w+=2;   // vem de vitória, quer galgar luta
+      if(f.pop>=80) w+=1;     // nome grande gera buzz
+      weighted.push({f,w});
+    });
+    const tot=weighted.reduce((s,x)=>s+x.w,0);
+    let r=Math.random()*tot, from=null;
+    for(const x of weighted){ r-=x.w; if(r<=0){ from=x.f; break; } }
+    if(!from) continue;
+    const rf=rankOf(from.id);
+    let targets=all.filter(t=>t.id!==from.id && t.div===from.div);
+    if(!targets.length) targets=all.filter(t=>t.id!==from.id);
+    const above=targets.filter(t=>{ const rt=rankOf(t.id); return rt!==null&&(rf===null||rt<rf); });
+    const rivals=targets.filter(t=>rivalryScore(from,t)>=30);
+    const pool=(above.length?above:targets).concat(rivals);
+    const to=pick(pool); if(!to) continue;
+    const tp=personalityOf(to);
+    let resp,heat;
+    if(tp==="trash"){ resp=pick(RESP_TRASH); heat=2; }
+    else if(tp==="reactive"){ resp=pick(RESP_REACTIVE); heat=1; }
+    else { resp=pick(RESP_PEACE); heat=0; }
+    addRivalry(from,to, heat===2?18:heat===1?12:5);
+    adjustPop(from, heat===2?3:heat===1?2:1);
+    if(heat>0) adjustPop(to, heat===2?3:2);
+    S.interactions.unshift({ id:"i"+(S.nextInteractionId++), date:S.currentDate,
+      fromId:from.id, toId:to.id, callout:pick(CALLOUTS).replace("{t}",to.name),
+      response:resp, heat, rivalry:rivalryScore(from,to) });
+  }
+  if(S.interactions.length>200) S.interactions.length=200;
+}
+function renderInteractions(){
+  const wrap=$("#interactionsBody"); if(!wrap) return; wrap.innerHTML="";
+  const head=el(`<div class="panel-head"><h2>Interações &amp; Rivalidades</h2><span class="spacer"></span></div>`);
+  head.appendChild(btn("🔥 Gerar provocações","primary",()=>{ generateInteractions(4); save(); renderAll(); }));
+  wrap.appendChild(head);
+  wrap.appendChild(el(`<p class="hint">Lutadores provocam para galgar lutas ou cinturão. A resposta depende da personalidade: trash escala, reativo devolve, em paz ignora. Quanto mais quente, mais atenção (popularidade) e rivalidade.</p>`));
+  const riv=Object.values(S.rivalries||{}).filter(r=>r.score>0).sort((a,b)=>b.score-a.score).slice(0,6);
+  if(riv.length){
+    const rb=el(`<div class="div-block"><h3 class="div-title">Maiores rivalidades</h3><div class="riv-list"></div></div>`);
+    const rl=rb.querySelector(".riv-list");
+    riv.forEach(r=>{
+      const a=F(r.a), b=F(r.b); if(!a||!b) return;
+      rl.appendChild(el(`<div class="riv-row"><span>${esc(a.name)} × ${esc(b.name)}</span><span class="riv-score">${r.score}</span></div>`));
+    });
+    wrap.appendChild(rb);
+  }
+  const list=el(`<div class="inter-feed"></div>`);
+  if(!(S.interactions||[]).length) list.appendChild(el(`<div class="empty">Nenhuma interação ainda. Avance o tempo ou gere provocações.</div>`));
+  (S.interactions||[]).slice(0,40).forEach(it=>{
+    const a=F(it.fromId), b=F(it.toId); if(!a||!b) return;
+    const heatLabel=["ignorou","respondeu","escalou"][it.heat];
+    list.appendChild(el(`<div class="inter heat${it.heat}">
+      <div class="inter-top"><strong>${esc(a.name)}</strong> <span class="person p-${personalityOf(a)}">${PERSON_LABEL[personalityOf(a)]}</span> → <strong>${esc(b.name)}</strong> <span class="person p-${personalityOf(b)}">${PERSON_LABEL[personalityOf(b)]}</span><span class="sub">${fmtDate(it.date)}</span></div>
+      <div class="inter-call">${esc(a.name)} ${esc(it.callout)}</div>
+      <div class="inter-resp">${esc(b.name)} ${esc(it.response)} <span class="heat-tag">${heatLabel}</span></div>
+      <div class="sub">Rivalidade: ${it.rivalry}</div>
+    </div>`));
+  });
+  wrap.appendChild(list);
+}
+
 function advanceWeeks(n){
   S.currentDate = addDays(S.currentDate, n*7);
+  generateInteractions(n*2);
   save(); renderAll();
 }
 function advanceToNextEvent(){
@@ -233,6 +351,7 @@ function advanceToNextEvent(){
     .sort((a,b)=>a.date.localeCompare(b.date));
   if(!upcoming.length){ alert("Não há evento futuro agendado. Crie um card primeiro."); return; }
   S.currentDate = upcoming[0].date;
+  generateInteractions(2);
   save(); renderAll();
 }
 
@@ -319,9 +438,15 @@ function scorePair(a,b,targetType){
     ||(sa==="pressure"&&sb==="counter")||(sb==="pressure"&&sa==="counter");
   if(contrast) s+=6;
   s+=Math.max(0,8-Math.abs(a.rating-b.rating))*0.5;   // competitividade
+  s+=rivalryScore(a,b)*0.15;                          // rivalidade vende luta
+  // progressão de carreira: quem vem vencendo sobe de nível; perdedor pouco popular rebuild
+  if(a.streak>=2 && ra!==null && rb!==null && rb<ra) s+=4;
+  if(b.streak>=2 && ra!==null && rb!==null && ra<rb) s+=4;
+  if(a.streak<=-2 && a.pop<60 && b.pop<60) s+=3;
+  if(b.streak<=-2 && b.pop<60 && a.pop<60) s+=3;
   const role=pairRole(a,b,ra,rb);
   if(role==="title") s+=20;
-  const intensity=popAvg + (role==="title"?100:0) + (ra!==null&&rb!==null?15:0) + Math.max(0,12-Math.abs(ea-eb));
+  const intensity=popAvg + (role==="title"?100:0) + (ra!==null&&rb!==null?15:0) + Math.max(0,12-Math.abs(ea-eb)) + rivalryScore(a,b)*0.1;
   return {a,b,score:s,role,popAvg,intensity,isTitle:role==="title"};
 }
 function generateCardDraft(date,targetType){
@@ -348,7 +473,8 @@ function generateCardDraft(date,targetType){
   const divCap=2; // não empilhar o card numa única divisão
   const newStars=p=>[p.a,p.b].filter(f=>isStar(f)&&!starIds.has(f.id)).length;
   const canTake=p=>!used.has(p.a.id)&&!used.has(p.b.id)&&(divCount[p.a.div]||0)<divCap
-    &&(!p.isTitle||titles<titleCap)&&(starCount+newStars(p)<=starCap);
+    &&(!p.isTitle||titles<titleCap)&&(starCount+newStars(p)<=starCap)
+    &&(p.isTitle||!isRepeat(p.a,p.b)); // não repetir a última luta (exceto cinturão)
   const take=p=>{chosen.push(p);used.add(p.a.id);used.add(p.b.id);divCount[p.a.div]=(divCount[p.a.div]||0)+1;
     if(p.isTitle)titles++;
     [p.a,p.b].forEach(f=>{if(isStar(f)&&!starIds.has(f.id)){starIds.add(f.id);starCount++;}});};
@@ -541,6 +667,12 @@ function enterResult(cardId, fightId, winnerId, method, round, time){
   ft.result={ winnerId: isDraw?"draw":winner.id, method, round:round||null, time:time||null };
   S.results.push({ id:"r"+(S.nextResultId++), date:c.date, eventId:c.id, eventName:c.name,
     aId:a.id, bId:b.id, winnerId:ft.result.winnerId, method, round:round||null, time:time||null });
+  // Popularidade dinâmica: vitória/finalização/cinturão sobe; derrota desce um pouco.
+  if(!isDraw){
+    adjustPop(winner, 2 + ((method==="ko"||method==="sub")?2:0) + (ft.isTitle?1:0));
+    adjustPop(loser, -2);
+    addRivalry(a,b, method==="sd"?12:8); // luta lutada constrói rivalidade
+  }else{ adjustPop(a,1); adjustPop(b,1); addRivalry(a,b,6); }
   if(cardCompleted(c) && !c.completedDate) c.completedDate=S.currentDate;
   save();
 }
@@ -598,7 +730,7 @@ function esc(s){ return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;"
 function renderAll(){
   $("#simDate").textContent = fmtDate(S.currentDate);
   renderNav();
-  renderRankings(); renderP4P(); renderCards(); renderCalendar(); renderFighters(); renderResults();
+  renderRankings(); renderP4P(); renderCards(); renderCalendar(); renderFighters(); renderResults(); renderInteractions();
   document.querySelectorAll(".tab-panel").forEach(p=>p.classList.toggle("active", p.id==="tab-"+activeTab));
 }
 function renderNav(){
@@ -981,6 +1113,7 @@ function openFighter(id){
     <div><span class="sub">Popularidade</span><strong>${f.pop}</strong></div>
     <div><span class="sub">Sequência</span><strong>${streakTxt(f)}</strong></div>
     <div><span class="sub">Pontos</span><strong>${effPoints(f).toFixed(1)}</strong></div>
+    <div><span class="sub">Personalidade</span><strong>${PERSON_LABEL[personalityOf(f)]}</strong></div>
   </div>`));
   body.appendChild(el(`<div class="fd-rest">${restLabel(f)}</div>`));
   // trocar divisão

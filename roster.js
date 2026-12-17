@@ -235,3 +235,28 @@ window.UFC_STYLES = {
   "Cris Cyborg":"pressure","Jessica Andrade":"pressure","Amanda Lemos":"striker",
   "Amanda Ribas":"grappler","Molly McCann":"pressure"
 };
+
+// Personalidade (p/ interações e provocações). trash | peace | reactive.
+// trash = provoca sempre; peace = evita confusão, responde no octógono;
+// reactive = responde na mesma medida quando provocado. Demais = "peace".
+window.UFC_PERSONALITY = {
+  "Conor McGregor":"trash","Sean Strickland":"trash","Colby Covington":"trash",
+  "Sean O'Malley":"trash","Israel Adesanya":"trash","Dricus du Plessis":"trash",
+  "Ilia Topuria":"trash","Paddy Pimblett":"trash","Joaquin Buckley":"trash",
+  "Derrick Lewis":"trash","Tai Tuivasa":"trash","Merab Dvalishvili":"trash",
+  "Jamahal Hill":"trash","Anthony Smith":"trash","Kevin Holland":"trash",
+  "Shara Magomedov":"trash","Jean Silva":"trash","Manel Kape":"trash",
+  "Aljamain Sterling":"trash","Payton Talbott":"trash","Johnny Walker":"trash",
+  "Josh Hokit":"trash","Kevin Vallejos":"trash",
+  "Justin Gaethje":"reactive","Dustin Poirier":"reactive","Michael Chandler":"reactive",
+  "Arman Tsarukyan":"reactive","Khamzat Chimaev":"reactive","Kamaru Usman":"reactive",
+  "Leon Edwards":"reactive","Belal Muhammad":"reactive","Rafael dos Anjos":"reactive",
+  "Kevin Lee":"reactive","Michael Chiesa":"reactive","Renato Moicano":"reactive",
+  "Bobby Green":"reactive","Benoit Saint Denis":"reactive","Daniel Hooker":"reactive",
+  "Jiri Prochazka":"reactive","Marvin Vettori":"reactive","Paulo Costa":"reactive",
+  "Kelvin Gastelum":"reactive","Bo Nickal":"reactive","Brendan Allen":"reactive",
+  "Brian Ortega":"reactive","Yair Rodriguez":"reactive","Alexander Volkanovski":"reactive",
+  "Marlon Vera":"reactive","Deiveson Figueiredo":"reactive","Raul Rosas Jr.":"reactive",
+  "Brandon Royval":"reactive","Jessica Andrade":"reactive","Molly McCann":"reactive",
+  "Julianna Pena":"reactive","Aspen Ladd":"reactive","Cris Cyborg":"reactive"
+};

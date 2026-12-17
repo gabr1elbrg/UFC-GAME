@@ -111,6 +111,24 @@ label{display:block; font-size:13px; color:var(--muted); margin-bottom:4px;}
 .res-actions{display:flex; gap:8px;}
 .res-actions .btn{flex:1;}
 
+/* INTERAÇÕES / RIVALIDADE / PERSONALIDADE */
+.person{font-size:9px; font-weight:800; padding:1px 6px; border-radius:5px; text-transform:uppercase; letter-spacing:.3px;}
+.person.p-trash{background:#3a1416; color:#ff8a90;}
+.person.p-peace{background:#12301f; color:var(--green);}
+.person.p-reactive{background:#3a2a12; color:var(--warn);}
+.riv-list{display:flex; flex-direction:column; gap:6px;}
+.riv-row{display:flex; justify-content:space-between; gap:8px; background:var(--panel2); padding:8px 10px; border-radius:8px; font-size:14px;}
+.riv-score{color:var(--red); font-weight:800;}
+.inter-feed{display:flex; flex-direction:column; gap:10px;}
+.inter{background:var(--panel); border:1px solid var(--line); border-left:3px solid var(--muted); border-radius:10px; padding:11px;}
+.inter.heat1{border-left-color:var(--warn);}
+.inter.heat2{border-left-color:var(--red);}
+.inter-top{display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:14px; margin-bottom:6px;}
+.inter-top .sub{margin-left:auto;}
+.inter-call{font-size:13px; color:var(--txt); margin-bottom:4px;}
+.inter-resp{font-size:13px; color:var(--muted);}
+.heat-tag{font-size:9px; font-weight:800; text-transform:uppercase; background:var(--panel2); border-radius:4px; padding:1px 5px; margin-left:4px;}
+
 /* CARDS */
 .card-item{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:12px; margin-bottom:12px;}
 .card-head{display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:8px;}
