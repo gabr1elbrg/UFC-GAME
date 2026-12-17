@@ -378,9 +378,23 @@ function suggestCard(c){
   else type="fn";
   return { type, avg, title };
 }
-function autoName(type, number, location){
+function lastName(f){ return f.name.replace(/\s+(Jr\.?|Sr\.?|III|II)$/i,"").split(" ").slice(-1)[0]; }
+function normName(s){ return String(s).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^a-z0-9 ]/g,"").replace(/\s+/g," ").trim().replace(/ (jr|sr|iii|ii)$/,""); }
+function photoOf(f){ return (window.UFC_PHOTOS||{})[normName(f.name)]||null; }
+function initials(f){ const p=f.name.replace(/\s+(Jr\.?|Sr\.?)$/i,"").split(" "); return ((p[0]||"?")[0]+(p[p.length-1]||"?")[0]).toUpperCase(); }
+function fighterVisual(f){
+  const u=photoOf(f), ini=initials(f);
+  if(u) return `<img class="ev-photo" src="${u}" alt="${esc(f.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';"><span class="ev-avatar" style="display:none">${ini}</span>`;
+  return `<span class="ev-avatar" style="display:flex">${ini}</span>`;
+}
+function mainEventOf(c){ return c.fights.length?c.fights[c.fights.length-1]:null; }
+function matchupLabel(c){ const ft=mainEventOf(c); if(!ft) return ""; const a=F(ft.aId),b=F(ft.bId); if(!a||!b) return ""; return (lastName(a)+" X "+lastName(b)).toUpperCase(); }
+function fnHeadline(fights){ if(!fights.length) return ""; const ft=fights[fights.length-1]; const a=F(ft.aId),b=F(ft.bId); if(!a||!b) return ""; return (lastName(a)+" X "+lastName(b)).toUpperCase(); }
+function eventBadge(c){ if(c.type==="numbered") return "UFC "+c.number; if(c.type==="espn") return "UFC on ESPN "+c.number; return "UFC FIGHT NIGHT"; }
+function autoName(type, number, location, headline){
   if(type==="numbered") return "UFC "+number;
   if(type==="espn") return "UFC on ESPN "+number;
+  if(headline) return "UFC Fight Night: "+headline;
   return location ? ("UFC Fight Night: "+location) : ("UFC Fight Night "+number);
 }
 
@@ -556,7 +570,7 @@ function saveCard(draft, overrideName, overrideType){
       else S.counters.fightNight++;
     }
   }
-  name = (overrideName && overrideName.trim()) ? overrideName.trim() : autoName(type, number, draft.location);
+  name = (overrideName && overrideName.trim()) ? overrideName.trim() : autoName(type, number, draft.location, fnHeadline(draft.fights));
   if(isNew){
     draft.id = "card"+(S.nextCardId++);
     draft.fights.forEach(ft=>{ if(!ft.id) ft.id="f"+(S.nextFightId++); });
@@ -809,22 +823,32 @@ function renderCards(){
   for(const c of cards){
     const st=cardStatus(c);
     const stLabel={scheduled:"Agendado",awaiting:"Aguardando resultados",completed:"Concluído"}[st];
-    const typeLabel={numbered:"Numerado",espn:"ESPN",fn:"Fight Night"}[c.type]||c.type;
-    const card=el(`<div class="card-item ${st}">
-      <div class="card-head">
-        <div><strong>${esc(c.name)}</strong><div class="sub">${fmtDate(c.date)} · ${typeLabel} · ${c.fights.length} lutas</div></div>
-        <span class="status ${st}">${stLabel}</span>
+    const me=mainEventOf(c); const a=me?F(me.aId):null, b=me?F(me.bId):null;
+    const title=matchupLabel(c)||c.name;
+    const card=el(`<div class="event-card ${st}">
+      <div class="event-top">
+        <div class="event-badge ${c.type}">${esc(eventBadge(c))}</div>
+        <div class="event-fight">
+          <div class="ev-fighter">${a?fighterVisual(a):""}<span class="ev-name">${a?esc(lastName(a).toUpperCase()):""}</span></div>
+          <div class="ev-vs">VS</div>
+          <div class="ev-fighter">${b?fighterVisual(b):""}<span class="ev-name">${b?esc(lastName(b).toUpperCase()):""}</span></div>
+        </div>
+        <div class="event-info">
+          <strong class="event-title">${esc(title)}</strong>
+          <div class="sub">${fmtDate(c.date)}${c.location?" · "+esc(c.location):""} · ${c.fights.length} lutas</div>
+          <span class="status ${st}">${stLabel}</span>
+          <div class="card-actions"></div>
+        </div>
       </div>
       <div class="card-fights"></div>
-      <div class="card-actions"></div>
     </div>`);
     const fl=card.querySelector(".card-fights");
     c.fights.forEach((ft,idx)=>{
-      const a=F(ft.aId), b=F(ft.bId);
+      const fa=F(ft.aId), fb=F(ft.bId);
       const res=ft.result?resultShort(ft):"vs";
       const slot=fightSlotLabel(idx,c.fights.length);
-      const dv=a?divShort(a.div):"";
-      fl.appendChild(el(`<div class="mini-fight ${ft.isTitle?"title":""}"><span class="slot">${slot}</span><span class="div-tag">${dv}</span>${ft.isTitle?"🏆 ":""}${esc(a?a.name:"?")} <span class="vs">${res}</span> ${esc(b?b.name:"?")}</div>`));
+      const dv=fa?divShort(fa.div):"";
+      fl.appendChild(el(`<div class="mini-fight ${ft.isTitle?"title":""}"><span class="slot">${slot}</span><span class="div-tag">${dv}</span>${ft.isTitle?"🏆 ":""}${esc(fa?fa.name:"?")} <span class="vs">${res}</span> ${esc(fb?fb.name:"?")}</div>`));
     });
     const act=card.querySelector(".card-actions");
     if(st==="scheduled") act.appendChild(btn("Editar","ghost",()=>openCardEditor(c.id)));
@@ -967,9 +991,9 @@ function renderCardEditor(){
   const previewNumber = draft.number!==null?draft.number : (sug.type==="numbered"?S.counters.numbered:sug.type==="espn"?S.counters.espn:S.counters.fightNight);
   body.appendChild(el(`<div class="form-row"><label>Data do card</label><input type="date" id="edDate" value="${draft.date}"></div>`));
   body.appendChild(el(`<div class="form-row"><label>Local (opcional, p/ Fight Night)</label><input type="text" id="edLoc" placeholder="Las Vegas" value="${esc(draft.location)}"></div>`));
-  const sugBox=el(`<div class="suggest">Sugestão: <strong>${typeLabel[sug.type]}</strong> · popularidade média ${sug.avg.toFixed(0)}${sug.title?" · 🏆 luta de cinturão":""}<br>Nome: <strong>${esc(autoName(sug.type,previewNumber,draft.location))}</strong></div>`);
+  const sugBox=el(`<div class="suggest">Sugestão: <strong>${typeLabel[sug.type]}</strong> · popularidade média ${sug.avg.toFixed(0)}${sug.title?" · 🏆 luta de cinturão":""}<br>Nome: <strong>${esc(autoName(sug.type,previewNumber,draft.location,fnHeadline(draft.fights)))}</strong></div>`);
   body.appendChild(sugBox);
-  body.appendChild(el(`<div class="form-row"><label>Nome do card (deixe vazio p/ automático)</label><input type="text" id="edName" value="${esc(draft.name||"")}" placeholder="${esc(autoName(sug.type,previewNumber,draft.location))}"></div>`));
+  body.appendChild(el(`<div class="form-row"><label>Nome do card (deixe vazio p/ automático)</label><input type="text" id="edName" value="${esc(draft.name||"")}" placeholder="${esc(autoName(sug.type,previewNumber,draft.location,fnHeadline(draft.fights)))}"></div>`));
   const typeSel=el(`<div class="form-row"><label>Tipo (override)</label><select id="edType"><option value="">Automático</option><option value="numbered">UFC numerado</option><option value="espn">UFC on ESPN</option><option value="fn">Fight Night</option></select></div>`);
   body.appendChild(typeSel);
   setTimeout(()=>{ const ts=$("#edType"); if(ts) ts.value=draft.type||""; },0);

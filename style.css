@@ -129,6 +129,28 @@ label{display:block; font-size:13px; color:var(--muted); margin-bottom:4px;}
 .inter-resp{font-size:13px; color:var(--muted);}
 .heat-tag{font-size:9px; font-weight:800; text-transform:uppercase; background:var(--panel2); border-radius:4px; padding:1px 5px; margin-left:4px;}
 
+/* INTERFACE VISUAL DOS CARDS (estilo ufc.com/events) */
+.event-card{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:14px; margin-bottom:14px;}
+.event-top{display:grid; grid-template-columns:auto 1fr auto; gap:14px; align-items:center; margin-bottom:10px;}
+.event-badge{font-weight:900; font-style:italic; text-align:center; line-height:1.15; font-size:14px; color:#fff; background:#000; border:1px solid var(--line); padding:10px 8px; border-radius:8px; min-width:92px; letter-spacing:.3px;}
+.event-badge.numbered{color:var(--gold);}
+.event-badge.espn{color:#7fb3ff;}
+.event-fight{display:flex; align-items:center; justify-content:center; gap:10px;}
+.ev-fighter{display:flex; flex-direction:column; align-items:center; gap:4px; width:112px;}
+.ev-photo{width:112px; height:82px; object-fit:cover; object-position:top center; border-radius:8px; background:#000; border:1px solid var(--line);}
+.ev-avatar{width:112px; height:82px; align-items:center; justify-content:center; background:linear-gradient(160deg,#2a2a2e,#151517); border:1px solid var(--line); border-radius:8px; font-size:26px; font-weight:900; color:var(--gold);}
+.ev-name{font-size:12px; font-weight:800; letter-spacing:.5px; text-align:center;}
+.ev-vs{font-weight:900; color:var(--red); font-size:15px;}
+.event-info{display:flex; flex-direction:column; gap:6px; align-items:flex-start; min-width:190px;}
+.event-title{font-size:17px; font-weight:900; letter-spacing:.5px; line-height:1.2;}
+@media (max-width:767px){
+  .event-top{grid-template-columns:1fr; gap:10px;}
+  .event-badge{min-width:0; width:100%;}
+  .event-info{align-items:stretch; min-width:0;}
+  .ev-fighter{width:96px;}
+  .ev-photo,.ev-avatar{width:96px; height:72px;}
+}
+
 /* CARDS */
 .card-item{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:12px; margin-bottom:12px;}
 .card-head{display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:8px;}
