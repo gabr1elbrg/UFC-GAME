@@ -32,7 +32,17 @@ window.UFC_CONFIG = {
   fightNightStart: 1,
   minFights: 5,
   maxFights: 6,
-  p4p: { divPointsMult: 2, ratingMult: 0.5, popMult: 0.3, top5WinBonus: 5, champBonus: 10 }
+  p4p: { divPointsMult: 2, ratingMult: 0.5, popMult: 0.3, top5WinBonus: 5, champBonus: 10 },
+  // Critérios do ranking (simula o painel de mídia do UFC). Editável.
+  ranking: {
+    seedChamp:70, seedBase:20, seedStep:3, seedUnranked:15,
+    winBase:6, oppChamp:18, oppUnranked:1,
+    finish:3, ud:1,
+    titleWin:8, titleDef:6,
+    streakPer:0.5, streakCap:3,
+    lossBase:-5, lossToLower:-4, lossToUnranked:-6, lossToAbove:-2,
+    draw:1
+  }
 };
 
 window.UFC_CHAMPIONS = {

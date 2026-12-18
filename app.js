@@ -22,6 +22,7 @@ let rankDivFilter = "ALL";
 let fighterSearch = "";
 let resultsFilterEvent = "ALL";
 let resultsFilterFighter = "";
+let newsFilter = "ALL";
 
 /* ---------- 1. ESTADO + PERSISTÊNCIA ---------- */
 
@@ -59,9 +60,9 @@ function buildInitialState(){
     const list = initRank[d.key];
     if(list && list.length){
       const inList=new Set(list);
-      list.forEach((name,i)=>{ const id=slug(d.key,name); if(fighters[id]) fighters[id].points = 100 - i*4; });
+      list.forEach((name,i)=>{ const id=slug(d.key,name); if(fighters[id]) fighters[id].points = i===0?CFG.ranking.seedChamp : CFG.ranking.seedBase+(15-i)*CFG.ranking.seedStep; });
       Object.values(fighters).filter(f=>f.div===d.key && !inList.has(f.name))
-        .forEach(f=>{ f.points = 20 + Math.round(f.rating*0.05); });
+        .forEach(f=>{ f.points = CFG.ranking.seedUnranked; });
       const cid=slug(d.key,list[0]);
       champions[d.key]=fighters[cid]?cid:null;
     }else{
@@ -74,9 +75,9 @@ function buildInitialState(){
     currentDate: CFG.startDate,
     fighters, champions,
     cards:[], results:[],
-    rivalries:{}, interactions:[],
+    rivalries:{}, interactions:[], news:[],
     counters:{ numbered:CFG.numberedStart, espn:CFG.espnStart, fightNight:CFG.fightNightStart },
-    nextCardId:1, nextFightId:1, nextResultId:1, nextInteractionId:1
+    nextCardId:1, nextFightId:1, nextResultId:1, nextInteractionId:1, nextNewsId:1
   };
 }
 
@@ -132,13 +133,15 @@ function streakTxt(f){ return f.streak>0 ? (f.streak+"V") : (f.streak<0 ? (Math.
 // Descanso: elegível se nunca lutou ou se passou o descanso mínimo na data de referência.
 function restInfo(f, refDate){
   refDate = refDate || S.currentDate;
-  if(!f.lastFightDate) return { eligible:true, daysSince:null, remainingDays:0, monthsSince:0 };
+  const inj = f.injuredUntil ? Math.max(0, daysBetween(refDate, f.injuredUntil)) : 0;
+  if(!f.lastFightDate) return { eligible:inj===0, daysSince:null, remainingDays:inj, monthsSince:0, injured:inj>0 };
   const daysSince = daysBetween(f.lastFightDate, refDate);
   const remaining = Math.max(0, REST_DAYS - daysSince);
-  return { eligible: daysSince>=REST_DAYS, daysSince, remainingDays:remaining, monthsSince:daysSince/30.44 };
+  return { eligible: daysSince>=REST_DAYS && inj===0, daysSince, remainingDays:Math.max(remaining,inj), monthsSince:daysSince/30.44, injured:inj>0 };
 }
 function restLabel(f, refDate){
   const r = restInfo(f, refDate);
+  if(r.injured) return "🏥 Lesionado — volta em ~"+Math.ceil(r.remainingDays/7)+" sem.";
   if(r.daysSince===null) return "Sem lutas — elegível";
   if(r.eligible) return "Elegível (lutou há "+Math.floor(r.monthsSince)+" meses)";
   const weeks = Math.ceil(r.remainingDays/7);
@@ -248,14 +251,79 @@ function isRepeat(a,b){
   const d=lastMutualDate(a,b);
   return d!==null && daysBetween(d,S.currentDate)<200;
 }
-const CALLOUTS=[
-  "chama {t} pra resolver no octógono: 'Você não aguenta cinco rounds comigo.'",
-  "provoca {t}: 'Seu cartel é uma piada. Me dá essa luta.'",
-  "desafia {t} pelo cinturão: 'Você é campeão de papel. Eu sou o de verdade.'",
-  "cutuca {t}: 'Todo mundo sabe que você foge de mim. Para de se esconder.'",
-  "manda recado a {t}: 'Assina o contrato ou continua sendo meu fã.'",
-  "ri de {t}: 'Última luta foi sorte. Na próxima eu te apago.'"
-];
+/* ---------- NOTÍCIAS / UNIVERSE ---------- */
+const NEWS_META={
+  result:{ico:"🥊",label:"Resultado"}, title:{ico:"🏆",label:"Cinturão"},
+  ranking:{ico:"📈",label:"Ranking"}, rivalry:{ico:"🔥",label:"Rivalidade"},
+  award:{ico:"⭐",label:"Prêmio"},
+  injury:{ico:"🏥",label:"Lesão"}, streak:{ico:"📊",label:"Sequência"},
+  interact:{ico:"💬",label:"Bastidor"}
+};
+function addNews(kind,title,body,ids){
+  if(!S.news) S.news=[];
+  S.news.unshift({id:"n"+(S.nextNewsId++),date:S.currentDate,kind,title,body,ids:ids||[]});
+  if(S.news.length>300) S.news.length=300;
+}
+function methodLabel(m){ return {ko:"Nocaute",sub:"Finalização",ud:"Decisão unânime",sd:"Decisão dividida",dq:"Desqualificação",draw:"Empate"}[m]||m; }
+function pick(arr){ return arr[Math.floor(Math.random()*arr.length)]; }
+
+// Alvo plausível: campeão fala com top-3; top-3/sequência fala com campeão ou pares;
+// ranqueado médio fala com vizinhos de ranking; não-ranqueado fala com pares. Nada de #15 x campeão.
+function interactionTarget(from){
+  const all=Object.values(S.fighters);
+  const rf=rankOf(from.id);
+  const isChamp=S.champions[from.div]===from.id;
+  let pool=all.filter(t=>t.id!==from.id && t.div===from.div);
+  if(!pool.length) pool=all.filter(t=>t.id!==from.id);
+  const rivals=pool.filter(t=>rivalryScore(from,t)>=30);
+  let cand;
+  if(isChamp){
+    cand=pool.filter(t=>{const rt=rankOf(t.id);return rt!==null&&rt>=1&&rt<=3;});
+  }else if((rf!==null&&rf<=3)||from.streak>=3){
+    cand=pool.filter(t=>{const rt=rankOf(t.id);return rt!==null&&Math.abs(rt-(rf===null?9:rf))<=4;});
+    const champ=F(S.champions[from.div]);
+    if(champ&&champ.id!==from.id) cand.push(champ);
+  }else if(rf!==null){
+    cand=pool.filter(t=>{const rt=rankOf(t.id);return rt!==null&&rt>=1&&Math.abs(rt-rf)<=4;});
+  }else{
+    cand=pool.filter(t=>{const rt=rankOf(t.id);return rt===null||rt>=8;});
+  }
+  cand=cand.concat(rivals);
+  if(!cand.length) cand=pool;
+  return pick(cand);
+}
+function calloutText(from,to){
+  const toChamp=S.champions[to.div]===to.id;
+  const rf=rankOf(from.id);
+  const riv=rivalryScore(from,to);
+  if(toChamp&&((rf!==null&&rf<=3)||from.streak>=3)){
+    return pick([
+      `desafia o campeão ${to.name}: "Me dá o cinturão. Você sabe que eu sou o próximo."`,
+      `manda recado ao campeão ${to.name}: "Assina a luta pelo título ou continua fugindo."`,
+      `cobra title shot de ${to.name}: "Venho de ${from.streak} vitórias. O cinturão é meu por direito."`
+    ]);
+  }
+  if(riv>=60){
+    return pick([
+      `volta a provocar ${to.name}: "Isso não acabou. Nossa guerra continua."`,
+      `escala contra ${to.name}: "Da próxima vez eu te apago na frente de todo mundo."`,
+      `provoca ${to.name} de novo: "Você sabe que me deve uma revanche."`
+    ]);
+  }
+  if(from.streak>=2){
+    return pick([
+      `provoca ${to.name}: "Venho de ${from.streak} vitórias seguidas. Você é o próximo da fila."`,
+      `chama ${to.name}: "Enquanto você descansa, eu venço. Me enfrenta."`,
+      `cutuca ${to.name}: "Meu momento é agora. Sai da frente ou entra na fila."`
+    ]);
+  }
+  return pick([
+    `provoca ${to.name}: "Seu cartel é uma piada. Me dá essa luta."`,
+    `chama ${to.name} pra resolver no octógono: "Você não aguenta cinco rounds comigo."`,
+    `cutuca ${to.name}: "Todo mundo sabe que você foge de mim."`,
+    `manda recado a ${to.name}: "Assina o contrato ou continua sendo meu fã."`
+  ]);
+}
 const RESP_TRASH=[
   "responde na mesma moeda: 'Você fala muito pra quem apanha calado.'",
   "escala: 'Eu te nocauteio e ainda faço você pedir desculpa.'",
@@ -271,7 +339,7 @@ const RESP_PEACE=[
   "responde frio: 'Respeito, mas não vou entrar nesse jogo.'",
   "nem liga: 'Minha resposta é a minha mão levantada.'"
 ];
-function pick(arr){ return arr[Math.floor(Math.random()*arr.length)]; }
+function rivalryStage(score){ return score>=85?"guerra declarada":score>=60?"rivalidade quente":score>=30?"rivalidade":"farpa"; }
 function generateInteractions(n){
   if(!S.interactions) S.interactions=[];
   const all=Object.values(S.fighters);
@@ -280,34 +348,83 @@ function generateInteractions(n){
     all.forEach(f=>{
       const p=personalityOf(f);
       let w=p==="trash"?4:p==="reactive"?1.5:0.3;
-      if(f.streak>=2) w+=2;   // vem de vitória, quer galgar luta
-      if(f.pop>=80) w+=1;     // nome grande gera buzz
+      if(f.streak>=2) w+=2;
+      if(f.pop>=80) w+=1;
+      if(S.champions[f.div]===f.id) w+=1;
       weighted.push({f,w});
     });
     const tot=weighted.reduce((s,x)=>s+x.w,0);
     let r=Math.random()*tot, from=null;
     for(const x of weighted){ r-=x.w; if(r<=0){ from=x.f; break; } }
     if(!from) continue;
-    const rf=rankOf(from.id);
-    let targets=all.filter(t=>t.id!==from.id && t.div===from.div);
-    if(!targets.length) targets=all.filter(t=>t.id!==from.id);
-    const above=targets.filter(t=>{ const rt=rankOf(t.id); return rt!==null&&(rf===null||rt<rf); });
-    const rivals=targets.filter(t=>rivalryScore(from,t)>=30);
-    const pool=(above.length?above:targets).concat(rivals);
-    const to=pick(pool); if(!to) continue;
+    const to=interactionTarget(from); if(!to) continue;
     const tp=personalityOf(to);
     let resp,heat;
     if(tp==="trash"){ resp=pick(RESP_TRASH); heat=2; }
     else if(tp==="reactive"){ resp=pick(RESP_REACTIVE); heat=1; }
     else { resp=pick(RESP_PEACE); heat=0; }
-    addRivalry(from,to, heat===2?18:heat===1?12:5);
+    const before=rivalryScore(from,to);
+    addRivalry(from,to, heat===2?16:heat===1?10:4);
+    const after=rivalryScore(from,to);
     adjustPop(from, heat===2?3:heat===1?2:1);
     if(heat>0) adjustPop(to, heat===2?3:2);
     S.interactions.unshift({ id:"i"+(S.nextInteractionId++), date:S.currentDate,
-      fromId:from.id, toId:to.id, callout:pick(CALLOUTS).replace("{t}",to.name),
-      response:resp, heat, rivalry:rivalryScore(from,to) });
+      fromId:from.id, toId:to.id, callout:calloutText(from,to),
+      response:resp, heat, rivalry:after });
+    // marcos de rivalidade viram notícia (universe)
+    if(before<60&&after>=60) addNews("rivalidade",`Rivalidade esquenta: ${from.name} × ${to.name}`,`Trocas de farpas elevaram a tensão a ${after}. Nos bastidores, a luta é dada como encaminhada.`,[from.id,to.id]);
+    else if(before<85&&after>=85) addNews("rivalidade",`GUERRA: ${from.name} × ${to.name}`,`A rivalidade atingiu nível máximo (${after}). O público pede o confronto e a organização estuda marcar o duelo.`,[from.id,to.id]);
+    else if(heat===2&&after>=40&&Math.random()<0.4) addNews("interact",`${from.name} escala contra ${to.name}`,`Mais um capítulo da troca de provocações. A resposta de ${to.name} esquentou os bastidores.`,[from.id,to.id]);
   }
-  if(S.interactions.length>200) S.interactions.length=200;
+  if(S.interactions.length>250) S.interactions.length=250;
+}
+// Prêmios semanais a partir dos resultados dos últimos 7 dias.
+function weeklyAwards(){
+  const recent=S.results.filter(r=>daysBetween(r.date,S.currentDate)<=7 && r.winnerId!=="draw");
+  if(!recent.length) return;
+  const fin=recent.filter(r=>r.method==="ko"||r.method==="sub").sort((x,y)=>(x.round||9)-(y.round||9))[0];
+  if(fin){ const w=F(fin.winnerId); addNews("award",`${fin.method==="ko"?"Nocaute":"Finalização"} da semana: ${w.name}`,`${w.name} parou ${F(fin.aId===w.id?fin.bId:fin.aId).name} no ${fin.round}º round (${fin.time||"—"}) em ${fin.eventName}.`,[w.id]); }
+  const upset=recent.filter(r=>{ const w=F(r.winnerId), l=F(r.aId===r.winnerId?r.bId:r.aId); return effRankForUpset(w.id)>effRankForUpset(l.id)+3; })[0];
+  if(upset){ const w=F(upset.winnerId); addNews("award",`Zebra da semana: ${w.name}`,`${w.name} superou um adversário melhor ranqueado em ${upset.eventName} e sacudiu a divisão.`,[w.id]); }
+}
+// Panorama do cinturão: lembra title shots pendentes.
+// Cena pós-luta: notícia do resultado, cinturão, sequência e lesão.
+function postFightNews(c,ft,a,b,winner,loser,isDraw,method,wRankBefore,lRankBefore){
+  if(isDraw){ addNews("result",`Empate: ${a.name} × ${b.name}`,`Duelo equilibrado em ${c.name} termina sem vencedor.`,[a.id,b.id]); return; }
+  const rl=(method==="ko"||method==="sub")?`${methodLabel(method)} no ${ft.result.round}º round (${ft.result.time||"—"})`:methodLabel(method);
+  const upset=wRankBefore>lRankBefore+3;
+  addNews("result", upset?`ZEBRA em ${c.name}: ${winner.name} vence`:`${winner.name} vence ${loser.name}`,
+    `${winner.name} superou ${loser.name} por ${rl} em ${c.name}.${upset?" Resultado inesperado sacode o ranking.":""}`,[winner.id,loser.id]);
+  if(ft.isTitle && S.champions[winner.div]===winner.id && loser.id!==winner.id){
+    addNews("title",`NOVO CAMPEÃO ${divShort(winner.div)}: ${winner.name}`,`${winner.name} destronou ${loser.name} e conquistou o cinturão em ${c.name}.`,[winner.id,loser.id]);
+  }
+  if([3,5,10].includes(winner.streak)) addNews("streak",`${winner.name}: ${winner.streak} vitórias seguidas`,`A sequência coloca ${winner.name} entre os nomes mais quentes da divisão.`,[winner.id]);
+  // lesão em nocaute (chance pequena) -> estende descanso
+  if(method==="ko" && Math.random()<0.10){
+    loser.injuredUntil=addDays(c.date, 28+Math.floor(Math.random()*28));
+    addNews("injury",`${loser.name} lesionado após nocaute`,`${loser.name} sofreu um corte/contusão e deve ficar fora por algumas semanas.`,[loser.id]);
+  }
+}
+function renderNews(){
+  const wrap=$("#newsBody"); if(!wrap) return; wrap.innerHTML="";
+  const head=el(`<div class="panel-head"><h2>Notícias &amp; Bastidores</h2><span class="spacer"></span></div>`);
+  const sel=el(`<select id="newsFilter" style="max-width:200px"><option value="ALL">Todas</option>${Object.entries(NEWS_META).map(([k,v])=>`<option value="${k}">${v.ico} ${v.label}</option>`).join("")}</select>`);
+  sel.value=newsFilter; head.appendChild(sel); wrap.appendChild(head);
+  sel.addEventListener("change",e=>{newsFilter=e.target.value; renderNews();});
+  wrap.appendChild(el(`<p class="hint">O universe reage aos seus resultados: cinturões, zebras, sequências, lesões, rivalidades e prêmios semanais. Avance o tempo para gerar mais.</p>`));
+  let list=(S.news||[]);
+  if(newsFilter!=="ALL") list=list.filter(n=>n.kind===newsFilter);
+  const feed=el(`<div class="news-feed"></div>`);
+  if(!list.length) feed.appendChild(el(`<div class="empty">Sem notícias ainda. Insira/simule resultados ou avance o tempo.</div>`));
+  list.slice(0,60).forEach(n=>{
+    const meta=NEWS_META[n.kind]||NEWS_META.universe;
+    feed.appendChild(el(`<div class="news-item k-${n.kind}">
+      <div class="news-top"><span class="news-ico">${meta.ico}</span><span class="news-kind">${meta.label}</span><span class="sub">${fmtDate(n.date)}</span></div>
+      <strong class="news-title">${esc(n.title)}</strong>
+      <div class="news-body">${esc(n.body)}</div>
+    </div>`));
+  });
+  wrap.appendChild(feed);
 }
 function renderInteractions(){
   const wrap=$("#interactionsBody"); if(!wrap) return; wrap.innerHTML="";
@@ -334,7 +451,7 @@ function renderInteractions(){
       <div class="inter-top"><strong>${esc(a.name)}</strong> <span class="person p-${personalityOf(a)}">${PERSON_LABEL[personalityOf(a)]}</span> → <strong>${esc(b.name)}</strong> <span class="person p-${personalityOf(b)}">${PERSON_LABEL[personalityOf(b)]}</span><span class="sub">${fmtDate(it.date)}</span></div>
       <div class="inter-call">${esc(a.name)} ${esc(it.callout)}</div>
       <div class="inter-resp">${esc(b.name)} ${esc(it.response)} <span class="heat-tag">${heatLabel}</span></div>
-      <div class="sub">Rivalidade: ${it.rivalry}</div>
+      <div class="sub">Rivalidade: ${it.rivalry} · ${rivalryStage(it.rivalry)}</div>
     </div>`));
   });
   wrap.appendChild(list);
@@ -342,7 +459,8 @@ function renderInteractions(){
 
 function advanceWeeks(n){
   S.currentDate = addDays(S.currentDate, n*7);
-  generateInteractions(n*2);
+  generateInteractions(n*4);
+  weeklyAwards();
   save(); renderAll();
 }
 function advanceToNextEvent(){
@@ -642,6 +760,42 @@ function simulateCard(cardId){
   c.fights.forEach(ft=>{ if(!ft.result) simulateFight(cardId,ft.id); });
 }
 
+/* ---------- CRITÉRIOS DO RANKING (painel de mídia simulado) ----------
+   O UFC real vota por painel de mídia; aqui traduzimos em critérios objetivos:
+   vitória + qualidade do oponente + finalização + cinturão + sequência;
+   derrota pesa conforme quem venceu; inatividade decai. Tudo em CFG.ranking. */
+function oppQuality(lRank){
+  const R=CFG.ranking;
+  if(lRank===0) return R.oppChamp;
+  if(lRank!==null) return Math.max(2,17-lRank);
+  return R.oppUnranked;
+}
+function pushPointsLog(f,date,d,reason){
+  if(!f.pointsLog) f.pointsLog=[];
+  f.pointsLog.unshift({date,d,reason});
+  if(f.pointsLog.length>20) f.pointsLog.length=20;
+}
+function scoreWin(w,method,isTitle,lRank,wasChamp){
+  const R=CFG.ranking;
+  let d=R.winBase; const rs=[`vitória +${R.winBase}`];
+  const oq=oppQuality(lRank); d+=oq;
+  rs.push(`vs ${lRank===0?"campeão":lRank!==null?"#"+lRank:"não-ranqueado"} +${oq}`);
+  if(method==="ko"||method==="sub"){ d+=R.finish; rs.push(`finalização +${R.finish}`); }
+  else if(method==="ud"){ d+=R.ud; rs.push(`decisão unânime +${R.ud}`); }
+  if(isTitle){ const t=wasChamp?R.titleDef:R.titleWin; d+=t; rs.push(wasChamp?`defesa de cinturão +${t}`:`conquista de cinturão +${t}`); }
+  const sb=Math.min(R.streakCap, w.streak*R.streakPer);
+  if(sb>0){ d+=sb; rs.push(`sequência ${w.streak}V +${sb}`); }
+  return {d, reason:rs.join(" · ")};
+}
+function scoreLoss(wRank,lRank){
+  const R=CFG.ranking;
+  let d=R.lossBase; const rs=[`derrota ${R.lossBase}`];
+  if(wRank===null){ d+=R.lossToUnranked; rs.push(`p/ não-ranqueado ${R.lossToUnranked}`); }
+  else if(lRank!==null && lRank>wRank){ d+=R.lossToLower; rs.push(`p/ pior ranqueado ${R.lossToLower}`); }
+  else { d+=R.lossToAbove; rs.push(`p/ superior/campeão ${R.lossToAbove}`); }
+  return {d, reason:rs.join(" · ")};
+}
+
 function enterResult(cardId, fightId, winnerId, method, round, time){
   const c=S.cards.find(x=>x.id===cardId); if(!c) return;
   const ft=c.fights.find(x=>x.id===fightId); if(!ft||ft.result) return;
@@ -655,20 +809,24 @@ function enterResult(cardId, fightId, winnerId, method, round, time){
   // ranks ANTES da luta (para bônus de upset / top5)
   const wRankBefore = winner?effRankForUpset(winner.id):null;
   const lRankBefore = loser?effRankForUpset(loser.id):null;
-
-  const methodBonus = (method==="ko"||method==="sub")?2 : method==="ud"?1 : method==="sd"?0.5 : method==="draw"?0.5 : 0;
+  const wr = winner?rankOf(winner.id):null;
+  const lr = loser?rankOf(loser.id):null;
+  const wasChampW = winner? S.champions[winner.div]===winner.id : false;
 
   if(isDraw){
     a.d++; b.d++; a.streak=0; b.streak=0;
-    a.points+=0.5; b.points+=0.5;
+    a.points+=CFG.ranking.draw; b.points+=CFG.ranking.draw;
+    pushPointsLog(a,c.date,CFG.ranking.draw,"empate +"+CFG.ranking.draw);
+    pushPointsLog(b,c.date,CFG.ranking.draw,"empate +"+CFG.ranking.draw);
   }else{
     winner.w++; loser.l++;
     winner.streak = winner.streak>0 ? winner.streak+1 : 1;
     loser.streak  = loser.streak<0 ? loser.streak-1 : -1;
-    let gain = 3 + methodBonus;
-    if(wRankBefore>lRankBefore) gain += Math.min(15,(wRankBefore-lRankBefore))*0.5; // upset
-    winner.points += gain;
-    if(lRankBefore<=5) winner.top5Wins++; // vitória sobre top 5
+    const sw=scoreWin(winner,method,ft.isTitle,lr,wasChampW);
+    winner.points+=sw.d; pushPointsLog(winner,c.date,sw.d,sw.reason);
+    const sl=scoreLoss(wr,lr);
+    loser.points+=sl.d; pushPointsLog(loser,c.date,sl.d,sl.reason);
+    if(lr!==null&&lr<=5) winner.top5Wins++; // vitória sobre top 5
     // Cinturão: campeão só perde se perder a luta (mesma divisão).
     if(S.champions[loser.div]===loser.id && winner.div===loser.div){
       S.champions[loser.div]=winner.id;
@@ -687,6 +845,7 @@ function enterResult(cardId, fightId, winnerId, method, round, time){
     adjustPop(loser, -2);
     addRivalry(a,b, method==="sd"?12:8); // luta lutada constrói rivalidade
   }else{ adjustPop(a,1); adjustPop(b,1); addRivalry(a,b,6); }
+  postFightNews(c,ft,a,b,winner,loser,isDraw,method,wRankBefore,lRankBefore);
   if(cardCompleted(c) && !c.completedDate) c.completedDate=S.currentDate;
   save();
 }
@@ -744,7 +903,7 @@ function esc(s){ return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;"
 function renderAll(){
   $("#simDate").textContent = fmtDate(S.currentDate);
   renderNav();
-  renderRankings(); renderP4P(); renderCards(); renderCalendar(); renderFighters(); renderResults(); renderInteractions();
+  renderRankings(); renderP4P(); renderCards(); renderCalendar(); renderFighters(); renderResults(); renderInteractions(); renderNews();
   document.querySelectorAll(".tab-panel").forEach(p=>p.classList.toggle("active", p.id==="tab-"+activeTab));
 }
 function renderNav(){
@@ -759,6 +918,10 @@ function renderRankings(){
   const sel=$("#rankDivFilter");
   sel.innerHTML='<option value="ALL">Todas as divisões</option>'+DIVS.map(d=>`<option value="${d.key}">${d.name}</option>`).join("");
   sel.value=rankDivFilter;
+  wrap.appendChild(el(`<details class="rank-explain"><summary>ℹ️ Como o ranking move</summary><div class="explain-body">
+    <p><strong>Vitória soma</strong> — e soma mais contra oponente melhor ranqueado, por finalização ou valendo cinturão. <strong>Derrota tira</strong> — e tira mais se for para alguém abaixo de você. <strong>Quem não luta cai</strong> com o tempo. Sequência de vitórias dá bônus. O campeão só perde o posto se perder a luta.</p>
+    <p class="sub">Abra a ficha de um lutador para ver o motivo de cada ponto.</p>
+  </div></details>`));
   const divs = rankDivFilter==="ALL"?DIVS:DIVS.filter(d=>d.key===rankDivFilter);
   for(const d of divs){
     const {champ,ranked,others}=getRanking(d.key);
@@ -784,7 +947,7 @@ function rankRow(f,rank,isChamp){
   const mvHtml=mv?`<span class="rank-move ${mv.cls}">${mv.t}</span>`:"";
   return el(`<div class="rank-row ${isChamp?"champ":""}" data-fid="${f.id}">
     <span class="rank-pos">${isChamp?"🏆":r}</span>
-    <span class="rank-name">${esc(f.name)} ${champBadge(f)} ${mvHtml}</span>
+    <span class="rank-name">${esc(f.name)} ${champBadge(f)} ${f.streak>=3?'<span class="hot-tag">🔥</span>':""} ${mvHtml}</span>
     <span class="rank-pts">${effPoints(f).toFixed(1)} pts</span>
     <span class="rank-rec">${record(f)}</span>
     <span class="rank-streak">${streakTxt(f)}</span>
@@ -848,7 +1011,9 @@ function renderCards(){
       const res=ft.result?resultShort(ft):"vs";
       const slot=fightSlotLabel(idx,c.fights.length);
       const dv=fa?divShort(fa.div):"";
-      fl.appendChild(el(`<div class="mini-fight ${ft.isTitle?"title":""}"><span class="slot">${slot}</span><span class="div-tag">${dv}</span>${ft.isTitle?"🏆 ":""}${esc(fa?fa.name:"?")} <span class="vs">${res}</span> ${esc(fb?fb.name:"?")}</div>`));
+      const riv=(fa&&fb)?rivalryScore(fa,fb):0;
+      const rivTag=riv>=40?`<span class="riv-tag">🔥 ${riv}</span>`:"";
+      fl.appendChild(el(`<div class="mini-fight ${ft.isTitle?"title":""}"><span class="slot">${slot}</span><span class="div-tag">${dv}</span>${rivTag}${ft.isTitle?"🏆 ":""}${esc(fa?fa.name:"?")} <span class="vs">${res}</span> ${esc(fb?fb.name:"?")}</div>`));
     });
     const act=card.querySelector(".card-actions");
     if(st==="scheduled") act.appendChild(btn("Editar","ghost",()=>openCardEditor(c.id)));
@@ -1136,10 +1301,28 @@ function openFighter(id){
     <div><span class="sub">Rating</span><strong>${f.rating}</strong></div>
     <div><span class="sub">Popularidade</span><strong>${f.pop}</strong></div>
     <div><span class="sub">Sequência</span><strong>${streakTxt(f)}</strong></div>
-    <div><span class="sub">Pontos</span><strong>${effPoints(f).toFixed(1)}</strong></div>
+    <div><span class="sub">Pontos</span><strong>${effPoints(f).toFixed(1)}</strong><span class="sub">brutos ${f.points} · inatividade −${inactivePenalty(f)}</span></div>
     <div><span class="sub">Personalidade</span><strong>${PERSON_LABEL[personalityOf(f)]}</strong></div>
   </div>`));
   body.appendChild(el(`<div class="fd-rest">${restLabel(f)}</div>`));
+  if((f.pointsLog||[]).length){
+    const pl=el(`<div class="fd-hist"><h4>Movimentação de pontos</h4></div>`);
+    f.pointsLog.slice(0,8).forEach(p=>pl.appendChild(el(`<div class="hist-row ${p.d>=0?"win":"loss"}"><span>${p.d>=0?"+":""}${p.d} · ${esc(p.reason)}</span><span class="sub">${fmtDate(p.date)}</span></div>`)));
+    body.appendChild(pl);
+  }
+  // rivalidades + imprensa (universe tecido na ficha)
+  const myRiv=Object.values(S.rivalries||{}).filter(r=>(r.a===f.id||r.b===f.id)&&r.score>0).sort((a,b)=>b.score-a.score).slice(0,4);
+  if(myRiv.length){
+    const rb=el(`<div class="fd-hist"><h4>Rivalidades</h4></div>`);
+    myRiv.forEach(r=>{ const o=F(r.a===f.id?r.b:r.a); if(!o)return; rb.appendChild(el(`<div class="riv-row"><span>${esc(o.name)}</span><span class="riv-score">${r.score} · ${rivalryStage(r.score)}</span></div>`)); });
+    body.appendChild(rb);
+  }
+  const myNews=(S.news||[]).filter(n=>(n.ids||[]).includes(f.id)).slice(0,4);
+  if(myNews.length){
+    const nb=el(`<div class="fd-hist"><h4>Na imprensa</h4></div>`);
+    myNews.forEach(n=>nb.appendChild(el(`<div class="hist-row"><span>${esc(n.title)}</span><span class="sub">${fmtDate(n.date)}</span></div>`)));
+    body.appendChild(nb);
+  }
   // trocar divisão
   const divRow=el(`<div class="form-row"><label>Trocar de divisão</label><select id="fdDiv">${DIVS.map(d=>`<option value="${d.key}" ${d.key===f.div?"selected":""}>${d.name}</option>`).join("")}</select></div>`);
   body.appendChild(divRow);

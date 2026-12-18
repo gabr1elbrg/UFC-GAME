@@ -257,3 +257,27 @@ label{display:block; font-size:13px; color:var(--muted); margin-bottom:4px;}
   .fd-grid{grid-template-columns:repeat(4,1fr);}
   main{padding:20px;}
 }
+
+/* NOTÍCIAS / UNIVERSE */
+.news-feed{display:flex; flex-direction:column; gap:10px;}
+.news-item{background:var(--panel); border:1px solid var(--line); border-left:3px solid var(--muted); border-radius:10px; padding:11px;}
+.news-item.k-title{border-left-color:var(--gold);}
+.news-item.k-rivalry{border-left-color:var(--red);}
+.news-item.k-injury{border-left-color:#ff8a90;}
+.news-item.k-award{border-left-color:var(--gold);}
+.news-item.k-booking{border-left-color:#7fb3ff;}
+.news-item.k-streak{border-left-color:var(--green);}
+.news-top{display:flex; align-items:center; gap:6px; margin-bottom:4px;}
+.news-ico{font-size:15px;}
+.news-kind{font-size:10px; font-weight:800; text-transform:uppercase; letter-spacing:.4px; color:var(--muted);}
+.news-top .sub{margin-left:auto;}
+.news-title{display:block; font-size:15px; font-weight:800; margin-bottom:3px;}
+.news-body{font-size:13px; color:var(--muted);}
+.riv-tag{font-size:9px; font-weight:800; color:#ff8a90; background:#3a1416; border-radius:4px; padding:1px 5px; margin-right:6px;}
+.hot-tag{font-size:11px; margin-left:2px;}
+.rank-explain{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:10px 12px; margin-bottom:14px;}
+.rank-explain summary{cursor:pointer; font-weight:700; color:var(--gold); font-size:14px;}
+.explain-body{padding-top:8px; font-size:13px; color:var(--muted);}
+.explain-body ul{margin:6px 0 6px 18px; padding:0;}
+.explain-body li{margin-bottom:4px;}
+.explain-body strong{color:var(--txt);}
